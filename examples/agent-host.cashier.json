@@ -1,0 +1,24 @@
+{
+  "_comment": "A cashier agent: it may spend, within limits stated in dollars - 1 USD in one transaction and 5 per UTC day here - converted at the current MAZA price (MAZA_MCP_PRICE=1, mainnet), and only from addresses YOU listed in MAZA_MCP_SPEND_FROM. The limits are adjustable while the server runs (the set_spend_limits tool, or: maza-mcp limit --state-dir DIR --send-usd 10 --daily-usd 30), so what holds an agent that has been fooled is the wallet's balance and MAZA_MCP_ALLOW_TO, not the limits: pin the payees when the job allows. Every send needs a preview first (MAZA_MCP_CONFIRM_SEND=1) and lands in the audit log. Replace the credentials and the two example addresses before use: the server refuses to start until MAZA_MCP_SPEND_FROM holds valid addresses.",
+  "mcpServers": {
+    "maza-cashier": {
+      "command": "maza-mcp",
+      "args": [
+        "serve"
+      ],
+      "env": {
+        "MAZA_MCP_MODE": "rpc",
+        "MAZA_MCP_NETWORK": "main",
+        "MAZA_MCP_RPC_URL": "http://127.0.0.1:12832",
+        "MAZA_MCP_RPC_USER": "your-rpc-user",
+        "MAZA_MCP_RPC_PASSWORD": "your-rpc-password",
+        "MAZA_MCP_ALLOW_SEND": "1",
+        "MAZA_MCP_CONFIRM_SEND": "1",
+        "MAZA_MCP_MAX_SEND_USD": "1",
+        "MAZA_MCP_MAX_DAILY_USD": "5",
+        "MAZA_MCP_SPEND_FROM": "MYourAddressAllowedToPayFrom1xxxxxxx,MAnotherOneHere111111111111",
+        "MAZA_MCP_STATE_DIR": "/var/lib/maza-mcp"
+      }
+    }
+  }
+}

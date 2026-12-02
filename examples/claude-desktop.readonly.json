@@ -1,0 +1,16 @@
+{
+  "_comment": "Drop into an MCP host's config (Claude Desktop: claude_desktop_config.json). Read-only: no ALLOW_SEND, so the agent can inspect, prove and price but never spend. Point RPC_URL at your mazad; see maza.conf for the credentials.",
+  "mcpServers": {
+    "maza-readonly": {
+      "command": "maza-mcp",
+      "args": ["serve"],
+      "env": {
+        "MAZA_MCP_MODE": "rpc",
+        "MAZA_MCP_NETWORK": "main",
+        "MAZA_MCP_RPC_URL": "http://127.0.0.1:12832",
+        "MAZA_MCP_RPC_USER": "your-rpc-user",
+        "MAZA_MCP_RPC_PASSWORD": "your-rpc-password"
+      }
+    }
+  }
+}

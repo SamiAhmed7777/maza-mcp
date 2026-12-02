@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maza-mcp"
+version = "0.1.0"
+description = "MCP server exposing the MAZA cryptocurrency: balances, history, proofs, prices and guarded sends for AI agents"
+readme = "README.md"
+authors = [{name = "Sami Ahmed"}]
+maintainers = [{name = "Sami Ahmed"}]
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["mcp", "maza", "cryptocurrency", "ai-agents", "model-context-protocol"]
+classifiers = [
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Office/Business :: Financial",
+]
+# stdlib only by design: the server must be trivial to audit and run anywhere
+dependencies = []
+
+[project.scripts]
+maza-mcp = "maza_mcp.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/SamiAhmed7777/maza-mcp"
+Repository = "https://github.com/SamiAhmed7777/maza-mcp"
+Issues = "https://github.com/SamiAhmed7777/maza-mcp/issues"
+
+[tool.setuptools.packages.find]
+include = ["maza_mcp*"]
+
+[tool.setuptools.package-data]
+maza_mcp = ["py.typed"]

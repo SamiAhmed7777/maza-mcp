@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Local state: caps ledger, used-token set, audit log (keep with the wallet, not in git)
+.maza-mcp/
+state/
+*-state/
+*.jsonl
+
+# Agent-host and editor droppings
+.claude/
+.DS_Store
