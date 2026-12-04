@@ -370,5 +370,26 @@ class StoredTinyLimitTests(FileCase):
                          (2000 * 100_000_000, 8000 * 100_000_000))
 
 
+
+
+class IdentityRaceTests(FileCase):
+    def test_a_name_that_points_at_another_file_by_the_time_it_is_opened_is_refused(self):
+        limits.write(self.path, "usd", "50.00000000", "200.00000000")
+        other = os.path.join(self.dir, "other.json")
+        limits.write(other, "usd", "9.00000000", "9.00000000")
+        real_open = os.open
+
+        def swapping(path, flags, *args, **kwargs):
+            if os.fspath(path) == self.path:
+                os.replace(other, self.path)  # same name, a different file
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch("os.open", side_effect=swapping):
+            stored, error = limits.read(self.path)
+        self.assertIsNone(stored)
+        self.assertEqual(error.code, "limits_unsafe")
+        self.assertIn("changed", error.message)
+
+
 if __name__ == "__main__":
     unittest.main()

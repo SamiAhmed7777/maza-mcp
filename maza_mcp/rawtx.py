@@ -137,18 +137,28 @@ def _parse(raw_hex, network, max_money_sats):
             raise RawTxError("outputs total %d sats, more than the whole money supply (%d)" % (total, max_money_sats))
         outputs.append({"n": index, "value_sats": value, "script_type": kind, "address": address})
         scripts.append(script.hex())
+    witnesses = []
     if has_witness:
         for index in range(n_inputs):
             items, pos = _varint(data, pos, "input %d's witness item count" % index)
             if items > MAX_WITNESS_ITEMS:
                 raise RawTxError("input %d's witness item count %d is absurd (max %d)"
                                  % (index, items, MAX_WITNESS_ITEMS))
+            collected = []
             for item in range(items):
                 item_len, pos = _varint(data, pos, "witness item length")
                 if item_len > MAX_SCRIPT:
                     raise RawTxError("witness item is absurdly long")
                 _need(data, pos, item_len, "witness item")
+                collected.append(data[pos:pos + item_len].hex())
                 pos += item_len
+            witnesses.append(collected)
+    else:
+        # A legacy transaction has no witness: every input's list is empty, so a comparison of the
+        # two forms reads the same field rather than a missing one.
+        witnesses = [[] for _ in range(n_inputs)]
+    for entry, items in zip(inputs, witnesses):
+        entry["witness"] = items
     _need(data, pos, 4, "locktime")
     locktime = int.from_bytes(data[pos:pos + 4], "little")
     pos += 4
@@ -178,9 +188,11 @@ def decode(raw_hex, network="main", max_money_sats=None):
 
 def decode_full(raw_hex, network="main"):
     """decode()'s fields and the rest of the layout: ``inputs`` is a list of {n, txid, vout,
-    sequence, script_sig} (the hash in the order an address is written, not the wire's) and
-    ``output_scripts`` the hex of each output's scriptPubKey, in output order. This is what a
-    field-by-field comparison of two transactions reads."""
+    sequence, script_sig, witness} - the hash in the order an address is written, not the wire's,
+    and ``witness`` the hex of that input's witness items in wire order (an empty list for a
+    legacy input) - and ``output_scripts`` the hex of each output's scriptPubKey, in output order.
+    This is what a field-by-field comparison of two transactions reads, so two transactions that
+    differ only in their witness data do not compare equal."""
     return _parse(raw_hex, network, None)
 
 

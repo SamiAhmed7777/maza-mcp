@@ -3,9 +3,10 @@
 Regression coverage for the ways the confirmation step and the payee pin went
 wrong, one class per defect:
 
-- ConfirmSendFlowTests: `preview_token` is a valid argument of `send`
-  everywhere (CLI, server, direct handle), and a settled key replays without
-  one.
+- ConfirmSendFlowTests: `preview_token` is a valid argument of `send` in the
+  one schema the CLI, the server and a direct `handle` call all read; these
+  tests call `handle` itself, so no CLI and no server process is started here.
+  A settled key replays without one.
 - PayeeAllowlistTests: MAZA_MCP_ALLOW_TO pins the payees - the caps bound how
   much leaves, the list bounds where `send` may pay.
 - TokenPersistenceTests: a consumed preview_token stays used across a restart,
@@ -108,8 +109,9 @@ class PayeeAllowlistTests(unittest.TestCase):
     """MAZA_MCP_ALLOW_TO pins the payees: the caps bound how much leaves, this bounds where.
 
     Reading an address (inspect, history) is not paying it, so `preview_send`
-    and `send` honour the list. `broadcast_tx` does not: it relays a transaction
-    that was signed elsewhere, under its own switch.
+    and `send` honour the list. `broadcast_tx` honours it too: a relayed
+    transaction's outputs are checked against the list, so `get_status` says
+    when a relay is enabled and what the list covers.
     """
 
     def setUp(self):
@@ -173,8 +175,11 @@ class PayeeAllowlistTests(unittest.TestCase):
             Config(allow_to=(addresses.demo_address("x", "test"),), **base).validate()
 
     def test_a_pin_with_broadcast_on_is_announced_in_status(self):
-        """The list binds `send` only, so a pin and MAZA_MCP_ALLOW_BROADCAST together
-        are two fences that read as one: get_status says they are not."""
+        """The list holds `send` and a relay alike, so get_status says what it covers.
+
+        Broadcast alone is announced too: without a list the server relays nothing, and that is
+        the one thing an operator who switched broadcasting on needs to hear.
+        """
 
         class Dead:
             def call(self, method, *params):
@@ -191,7 +196,9 @@ class PayeeAllowlistTests(unittest.TestCase):
 
         self.assertEqual(len(warnings_of(allow_broadcast=True, allow_to=(self.bob,))), 1)
         self.assertEqual(warnings_of(allow_to=(self.bob,)), [])  # the pin alone: nothing to announce
-        self.assertEqual(warnings_of(allow_broadcast=True), [])  # broadcast alone: nothing to announce
+        # broadcast alone: the relay is enabled and there is no list to check it against
+        self.assertEqual(len(warnings_of(allow_broadcast=True)), 1)
+        self.assertIn("NO payee list", warnings_of(allow_broadcast=True)[0])
 
 
 class _RefusingBackend:
@@ -481,7 +488,8 @@ class NodeDownAtStartupTests(unittest.TestCase):
 
         config = Config(mode="rpc", network="main", state_dir=tempfile.mkdtemp(prefix="maza-mcp-nodedown-"),
                         price_enabled=False, audit_enabled=False, rpc_url="http://127.0.0.1:12832", allow_send=True,
-                        max_send_maza="0.1", max_daily_maza="0.1", confirm_send=True)
+                        max_send_maza="0.1", max_daily_maza="0.1", confirm_send=True,
+                        allow_to=(addresses.demo_address("bob", "main"),))
         config.validate()
         self.tools = MazaTools(config, backend=MazadBackend(url=config.rpc_url, rpc=Dead(), network="main"),
                                secret=b"node-down")  # must not raise
@@ -490,28 +498,47 @@ class NodeDownAtStartupTests(unittest.TestCase):
     def _config(self):
         return Config(mode="rpc", network="main", state_dir=tempfile.mkdtemp(prefix="maza-mcp-nodedown-"),
                       price_enabled=False, audit_enabled=False, rpc_url="http://127.0.0.1:12832", allow_send=True,
-                      max_send_maza="0.1", max_daily_maza="0.1", confirm_send=True)
+                      max_send_maza="0.1", max_daily_maza="0.1", confirm_send=True,
+                      allow_to=(addresses.demo_address("bob", "main"),))
 
     def test_the_server_builds_and_reports_the_outage(self):
         status = get_status(self.tools, {})  # raises nothing
         self.assertEqual(status["chain_error"]["code"], "node_unreachable")
         self.assertTrue(any("did not answer" in line for line in status["warnings"]), status["warnings"])
-        # the flag and the advertised tool list agree: spend is listed, so send is enabled
-        self.assertIn("send", self.tools.names)
-        self.assertIn("send", status["tools"]["spend"])
-        self.assertTrue(self.tools.send_enabled)
+        # Fail closed: a node that cannot confirm it holds a wallet does not get the wallet or spend
+        # tools listed. The read side this backend serves is still there, and so is the status.
+        self.assertNotIn("send", self.tools.names)
+        self.assertNotIn("preview_send", self.tools.names)
+        self.assertIn("get_block", self.tools.names)
+        self.assertFalse(self.tools.send_enabled)
+        self.assertEqual(status["tools"].get("spend", []), [])
 
     def test_nothing_can_leave_while_the_node_is_down(self):
+        # The node was up when this server started (it declared its wallet), and goes away before the
+        # payment: the caps verdict is local, and the failure on the read that precedes the broadcast
+        # is definite - nothing left, nothing charged.
+        class Dead:
+            def call(self, method, *params):
+                raise RpcTransportError("connection refused")
+
+        class WalletThenDead(MazadBackend):
+            """The node declared its wallet when this server started; it is gone before the payment."""
+
+            def capabilities(self):
+                return {"read", "search", "proof", "admin", "wallet", "spend"}
+
+        config = self._config()
+        config.validate()
+        tools = MazaTools(config, backend=WalletThenDead(url=config.rpc_url, rpc=Dead(), network="main"),
+                          secret=b"node-down")
         payment = {"to_address": self.bob, "amount_maza": "0.1", "idempotency_key": "down-0001"}
-        preview = self.tools.handle("preview_send", payment)
+        preview = tools.handle("preview_send", payment)
         self.assertTrue(preview["ok"], preview)  # the caps verdict is local; it does not need the node
-        self.assertTrue(any("Could not read" in line for line in preview["result"].get("warnings") or []), preview)
-        refused = self.tools.handle("send", dict(payment, preview_token=preview["result"]["preview_token"]))
+        refused = tools.handle("send", dict(payment, preview_token=preview["result"]["preview_token"]))
         self.assertFalse(refused["ok"], refused)
-        # a failure on the read that precedes the broadcast is definite: nothing left, nothing charged
         self.assertEqual(refused["error"]["code"], "node_unreachable_before_send")
-        self.assertEqual(self.tools.policy.spent_today(), (0, 0))
-        entry = self.tools.policy.find_idempotent("down-0001", request_fingerprint(self.bob, 10_000_000, ""))
+        self.assertEqual(tools.policy.spent_today(), (0, 0))
+        entry = tools.policy.find_idempotent("down-0001", request_fingerprint(self.bob, 10_000_000, ""))
         self.assertEqual(entry["result"], "failed:node_unreachable_before_send")
 
     def test_an_outage_during_the_broadcast_itself_stays_unknown_and_charged(self):

@@ -38,12 +38,16 @@ amounts in the plain-decimal grammar and the day at least the payment.
 Anything else is reported with a code and changes nothing: the caller refuses
 to send until the file is written again or moved aside.
 
-"Whole or not at all" is crash durability, not only atomic visibility: the
-body is written to a temporary file, that file is flushed to the disk with
-``fsync`` before it is renamed over the old one, and the directory the rename
-changed is flushed after it. A crash therefore leaves the pair that was there
-or the pair that is now there - never a truncated file, a name pointing at
-nothing, or a rename the disk has forgotten.
+"Whole or not at all" is the ordering this code asks for, not a durability promise every
+platform keeps. The body is written in full to a temporary file in the same directory, that
+file is fsynced before it is renamed over the old one, and the directory the rename changed is
+fsynced after it. Within one filesystem the rename is atomic, so a reader sees the pair that
+was there or the pair that is now there, never a half-written file. What a POWER LOSS leaves
+depends on the filesystem: on a POSIX filesystem that honours fsync the ordering puts the new
+bytes on the disk before the name, but this code cannot guarantee that outcome on filesystems
+that do not honour fsync (some network and copy-on-write filesystems), nor where rename is not
+atomic - and it does not claim to. A flush that fails, of the file or of the directory, is
+reported as a write that failed rather than as a change that survived.
 
 The no-link rule holds where ``os.O_NOFOLLOW`` exists, which is POSIX. On a
 platform without it the file is not opened at all: a name that could be a link
@@ -211,8 +215,13 @@ def pair(currency, max_send, max_daily, price_text=None):
     else:
         sats = (send, daily)
     if daily < send:
+        # Each limit is shown in ITS OWN unit: a MAZA pair is a satoshi count, and usd_text() (which
+        # prints a count of 1e-8 USD) made the message read as dollars. The field name alone did not
+        # say what the number was.
+        shown = (lambda units: "%s USD" % usd_text(units)) if currency == "usd" else \
+                (lambda units: "%s MAZA" % from_sats(units))
         raise LimitsError("daily_below_payment", "The day's limit must be at least the payment's limit: %s (%s) is "
-                                                 "below %s (%s)." % (daily_field, usd_text(daily), send_field, usd_text(send)))
+                                                 "below %s (%s)." % (daily_field, shown(daily), send_field, shown(send)))
     return sats
 
 
@@ -270,12 +279,14 @@ def _write_refusal(step, exc, directory):
 def write(path, currency, max_send, max_daily, now=None):
     """Store a pair where the server will read it, whole or not at all.
 
-    "Whole or not at all" is crash durability, not only atomic visibility: the
-    body is written in full to a temporary name in the same directory, flushed
-    to the disk with ``fsync``, closed, renamed over the old file, and the
-    directory the rename changed is flushed after it. A crash leaves the pair
-    that was there or the pair that is now there - never a half-written file, a
-    name pointing at nothing, or a rename the disk has forgotten.
+    "Whole or not at all" is the ordering this code asks for: the body is written in full to a
+    temporary name in the same directory (so the rename stays inside one filesystem), fsynced,
+    closed, renamed over the old file, and the directory the rename changed is fsynced after it.
+    Within one filesystem the rename is atomic, so a reader sees the old pair or the new one,
+    never a half-written file. That is NOT a promise that the new pair survives a power cut on
+    every platform: fsync is only as good as the filesystem that honours it, and a power loss
+    before the disk reports the write is outside what this code can establish. It does not claim
+    more than it asks for.
 
     Every step of that sequence is asked for and checked: a write that takes
     only part of the body is asked for the rest, and one that takes nothing is
@@ -382,7 +393,8 @@ def read(path):
     own is not opened, one that is too large is not parsed, one that is not the
     expected shape is not converted. The name can name another file by the time
     it is opened, so the file is opened without following a link and without
-    waiting on anything, looked at again through the descriptor, and read
+    waiting on anything, and the descriptor is shown to be the file that was
+    inspected (same device, same inode) before it is looked at again and read
     through that descriptor: what was inspected is what is read. Opening without
     following a link needs ``os.O_NOFOLLOW``; on a platform without it the file
     is not opened at all, and the pair is refused (``limits_unsafe``).
@@ -424,10 +436,19 @@ def _read(path):
                                  % (path, type(exc).__name__)), None
     raw, error = None, None
     try:
-        error = _distrust(path, os.fstat(descriptor))
-        if error is None:
-            with open(descriptor, "rb", closefd=False) as handle:
-                raw = handle.read(MAX_FILE_BYTES + 1)
+        opened = os.fstat(descriptor)
+        # The name was inspected before it was opened; between the two it can name another file.
+        # A descriptor that is not the file that was inspected is not that file, whatever its own
+        # mode says: the checks below are about the inspected one, so the identity is compared here,
+        # before anything is made of the bytes.
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            error = LimitsError("limits_unsafe", "The limits file (%s) changed between the inspection "
+                                                 "and the open, so it is not read." % path)
+        else:
+            error = _distrust(path, opened)
+            if error is None:
+                with open(descriptor, "rb", closefd=False) as handle:
+                    raw = handle.read(MAX_FILE_BYTES + 1)
     except OSError as exc:
         error = LimitsError("limits_unsafe", "The limits file (%s) could not be read (%s)."
                             % (path, type(exc).__name__))
@@ -462,8 +483,15 @@ def _parse(path, raw):
         return _corrupt(path, "the amounts are not written in the 8-place form this server writes")
     if isinstance(stored["updated"], bool) or not isinstance(stored["updated"], int) or stored["updated"] < 0:
         return _corrupt(path, "updated is not a timestamp")
+    # The stored text alone cannot say what a dollar buys: the conversion needs the price held NOW,
+    # and that belongs to the payment layer (pair() at the held price), not to the read of the file.
+    # So the file's own rules are checked here - the grammar, and the day at least the payment, both
+    # in the file's own unit - and no price is made up to convert at.
     try:
-        pair(stored["currency"], send_text, daily_text, "1" if stored["currency"] == "usd" else None)
+        send_units = to_units(send_text, stored["currency"], send_field)
+        daily_units = to_units(daily_text, stored["currency"], daily_field)
     except LimitsError as exc:
         return _corrupt(path, exc.message)
+    if daily_units < send_units:
+        return _corrupt(path, "the day's limit is below the payment's limit")
     return stored, None

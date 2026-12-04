@@ -5,9 +5,12 @@
 * one fact of Bitcoin-style blocks: a block with one transaction carries that
   transaction's id as its merkle root.
 
-Which byte order the chain uses is not proven here: the opt-in live tests prove that
-against merkleroots the indexer and the daemon report. What is proven here is that the
-module keeps the order it has, so a later simplification cannot flip it unnoticed.
+Which byte order the chain uses is not proven by this suite. The opt-in live tests compare
+a proof against the merkleroot the indexer and the daemon report (tests/test_live_indexer.py,
+tests/test_live_daemon.py); they are skipped unless their environment variable names a
+service, and no run of them is attached to this packet. What is proven here, without a
+network, is that the module keeps the order it has, so a later simplification cannot flip
+it unnoticed.
 """
 import hashlib
 import os

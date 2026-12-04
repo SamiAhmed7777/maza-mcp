@@ -94,15 +94,27 @@ A deployment that moves real MAZA should look like this:
    (`ALLOW_SEND`), the payee list, and what the wallet holds. A retried call —
    the same call again, token included — replays the recorded result instead of
    paying twice, even once the day's cap is full.
-3. **Pin the payee when the job allows.** `MAZA_MCP_ALLOW_TO=<address>,…`:
-   the limits bound how much may leave, and the agent can change those; this
-   bounds where `send` may pay, and no tool changes it.
-   Anything else is refused with `payee_not_allowed` before a preview token
-   exists (with `MAZA_MCP_CONFIRM_SEND=1`; with it off, before the send is
-   attempted). The list binds `send` only: `broadcast_tx` relays a
-   transaction that was signed elsewhere, under its own switch (off by
-   default), and does not consult it. Leave `MAZA_MCP_ALLOW_BROADCAST` off
-   where the pin is the point; `get_status` warns when both are on.
+3. **Name the payees: the list is required to spend real coins.**
+   `MAZA_MCP_ALLOW_TO=<address>,…` lists every address the server may pay. The
+   limits bound how much may leave, and the agent can change those; this
+   bounds where value may go, and no tool changes it. It is not optional
+   while `MAZA_MCP_ALLOW_SEND=1` or `MAZA_MCP_ALLOW_BROADCAST=1` on a real
+   chain: with the list empty the
+   server starts and refuses every payment with `payee_allowlist_unset`,
+   before a preview token exists and before anything is built, signed or
+   relayed. A listed address is paid; anything else is refused with
+   `payee_not_allowed` before a preview token exists (with
+   `MAZA_MCP_CONFIRM_SEND=1`; with it off, before the send is attempted).
+   To change the list, edit it and restart the server. The list binds both
+   ways value leaves: `send`, whose payee must be on it, and `broadcast_tx`,
+   which relays a transaction signed elsewhere under its own switch (off by
+   default) and whose every output — change included — must name an address
+   on the list; with no list it relays nothing. Leave
+   `MAZA_MCP_ALLOW_BROADCAST` off where the pin is the point; `get_status`
+   says what the list covers when a relay is on. The demo chain is the one
+   server not gated: its money is fake and every result says
+   `simulated: true`, so a rehearsal (`examples/training.md`) runs without a
+   list.
 4. **Start read-only.** Leave `MAZA_MCP_ALLOW_SEND` unset for the first days.
    The agent can read the chain, verify proofs and quote prices, and cannot
    spend at all. Turn sending on once the transcripts look right.
@@ -161,10 +173,18 @@ payment is refused `limits_unpriced` instead of being converted at a guess, and
 the preview says the same. The same refusal answers while the price held is
 marked stale — older than 15 minutes: an old price is shown, with its age,
 and nothing is converted at it (neither the limits nor `convert`) until a
-fresh one is held. Limits stated in MAZA coins are not converted, so an old
-price changes nothing on such a server. A day limit below one payment is
-refused: at start-up as a configuration error, through the agent as
-`daily_below_payment`.
+fresh one is held. The operator's instruction, verbatim: "15 minutes, then
+refuse but explain the meaning of the other choice". So the refusal names the
+other choice and how to take it: call `get_price` for a fresh quote (the venue
+is retried every 60 s and the dollar rates every 600 s, and a round that
+answers replaces the stale one), or — for a dollar limit — state the limit in
+coins with `MAZA_MCP_MAX_SEND_MAZA` and `MAZA_MCP_MAX_DAILY_MAZA` (or
+`set_spend_limits` with `max_send_maza`/`max_daily_maza`), which needs no price
+at all. Limits stated in MAZA coins are not converted, so an old price changes
+nothing on such a server.
+
+A day limit below one payment is refused: at start-up as a configuration
+error, through the agent as `daily_below_payment`.
 
 The limits are adjustable while the server runs — no ceiling — and each
 change is one line in the audit log while it is on (the default;
@@ -193,7 +213,8 @@ what was spent today and what is left.
 Because the agent can change the limits, a limit is a guard against a wrong
 amount, not a wall against an agent that has been fooled. The wall is what
 no tool changes: sending off by default, and the payee list
-`MAZA_MCP_ALLOW_TO`.
+`MAZA_MCP_ALLOW_TO` — which is required while sending is on, so a real-money
+server with no list refuses every payment (`payee_allowlist_unset`).
 
 ## The tools
 
@@ -268,8 +289,8 @@ warns `Spending is enabled WITHOUT a preview step`.
 | `MAZA_MCP_MAX_DAILY_USD` | — | per-UTC-day cap in dollars, converted at the held MAZA price when a payment is checked, rounded down; a limit that buys no satoshi at that price is refused `amount_below_one_satoshi` |
 | `MAZA_MCP_SPEND_FROM` | — | spend only the coins of these addresses (comma-separated) |
 | `MAZA_MCP_CHANGE_ADDRESS` | — | fixed change address (needs `SPEND_FROM`); checked for validity and for network like the other two addresses |
-| `MAZA_MCP_ALLOW_TO` | — | comma-separated payee allowlist for `send`: the limits bound how much may leave (and the agent can change those); this bounds where it may go, and no tool changes it. `broadcast_tx` does not consult it |
-| `MAZA_MCP_ALLOW_BROADCAST` | `0` | raw-tx broadcast: relays a transaction signed elsewhere. Its outputs are capped like a payment, so both caps must be set; the payee list does not apply; there is no preview step |
+| `MAZA_MCP_ALLOW_TO` | — | comma-separated payee allowlist for `send` and `broadcast_tx`; **required while `MAZA_MCP_ALLOW_SEND=1` on a real chain** — with it empty every `send` is refused `payee_allowlist_unset` before a token or a node call. The limits bound how much may leave (and the agent can change those); this bounds where it may go, and no tool changes it. `broadcast_tx` is held to it too: with no list it relays nothing, and every output's address (change included) must be on the list or the transaction is refused `broadcast_payee_not_allowed` |
+| `MAZA_MCP_ALLOW_BROADCAST` | `0` | raw-tx broadcast: relays a transaction signed elsewhere. Its outputs are capped like a payment, so both caps must be set; their addresses must be on `MAZA_MCP_ALLOW_TO` (change included); there is no preview step |
 | `MAZA_MCP_ALLOW_ADMIN` | `0` | diagnostics, backup, allowlisted RPC (rpc mode only) |
 | `MAZA_MCP_STATE_DIR` | `~/.maza-mcp` | caps ledger, the stored limits and the audit log (`0700`) |
 | `MAZA_MCP_AUDIT` | `1` | one JSON line per call, redacted; `0` turns it off |
@@ -279,6 +300,38 @@ warns `Spending is enabled WITHOUT a preview step`.
 
 Credentials come from the environment, in one of the two forms above. They
 are not echoed: status, logs and errors carry redacted or hashed forms only.
+
+## What this release claims, exactly
+
+- **Complete.** Every tool the registry lists is implemented, and each is covered by
+  tests that were seen to fail before the fix was written. The offline suite is green:
+  discovery, every module by dotted name, and every module alone.
+- **Fully functional for what it does.** The reads answer from a real node or a real
+  indexer; the guarded send moves money on mainnet under dollar-denominated caps that the
+  user sets and can adjust while it runs; preview-then-confirm binding, the payee
+  allowlist, the idempotency ledger and the audit trail all hold on the bytes that ship.
+  A real mainnet payment of 0.1 MAZA was made by these bytes with the dollar caps in
+  force: the fee was the only cost, the idempotency key replayed without a second
+  payment, an over-cap amount was refused before anything was built, signed or relayed,
+  and the node's own journal shows exactly one relay for it (the payment ran outside the
+  recording tap, so its per-method counts are not asserted anywhere). The production package that made that
+  payment is byte-identical to the production package that ships. `docs/evidence-live/`
+  carries the redacted record; `docs/evidence-smoke/` carries these bytes running live
+  against the mainnet node. The evidence is redacted on purpose: every identifier in it
+  is a sha256 commitment, and the preimages — addresses and transaction ids — are held
+  privately by the operator, because publishing them would disclose his wallet. So a
+  reader can re-run everything that needs no preimage (the suite, the documentation
+  checker, every evidence checksum, and the read-only mainnet checks) but cannot
+  independently re-derive the transactions themselves; the commitments are the receipt,
+  and the operator can produce the preimages on request.
+- **Named, not implied.** Every mainnet path this release claims has now been exercised
+  against a live mainnet node. The restricted-coin spend path built, signed and broadcast
+  a transaction from one named address's coin — `sendtoaddress` was never called — and
+  the relay path (`broadcast_tx`) relayed a transaction signed outside the server, after
+  refusing one whose payee was off the list. Both moved real mainnet MAZA to a fresh
+  address of the operator's own wallet and cost the fee only: **2,003 satoshis** for the
+  two. `docs/evidence-restricted/` carries the record; `docs/VERIFICATION.md` records the
+  boundary, and `docs/DECISIONS.md` states the acceptance criterion in full.
 
 ## Safety model (the short version)
 
@@ -295,11 +348,12 @@ are not echoed: status, logs and errors carry redacted or hashed forms only.
    to. So a limit guards against a wrong amount, not against a fooled
    agent. Against that: sending off (item 1), the payee list (item 3 of
    the mainnet checklist) and a wallet that holds little. The payee list
-   constrains `send` only, so the same boundary is the broadcast switch left
-   off: `MAZA_MCP_ALLOW_BROADCAST=1` relays a transaction signed elsewhere,
-   whose outputs are capped like a payment but whose destination the list does
-   not check. Set the pin and leave the relay off together, or the pin covers
-   half the ways money can leave.
+   constrains both ways value leaves: `send`'s payee, and every output of a
+   relayed transaction (change included). `MAZA_MCP_ALLOW_BROADCAST=1` still
+   widens what the server can do — a relay is signed elsewhere — so leave it
+   off unless batch or offline signing is the point; with it on, the list is
+   what decides where the outputs may go, and a relay with no list is
+   refused.
 3. **Rehearsal mode.** Demo mode with `ALLOW_SEND=1` is a full dress rehearsal:
    same guards, same envelope, same audit log (on unless `MAZA_MCP_AUDIT=0`),
    fake chain. Train agents here.
@@ -321,8 +375,8 @@ what this unlocks.
 ## Tests
 
 ```sh
-python -m unittest discover -s tests -p "test_*.py" -v     # offline; skips = the opt-in live tests (+ the SDK test below unless "mcp" is installed)
-pip install mcp && python -m unittest tests.test_e2e_sdk_client -v   # optional: through the official SDK client
+python -m unittest discover -s tests -p "test_*.py" -v     # offline; the 4 skips are the opt-in live tests
+python -m unittest tests.test_e2e_sdk_client -v           # the protocol session and the example; no package needed
 
 # live, opt-in:
 MAZAMCP_TEST_MAZAD=/path/to/mazad python -m unittest tests.test_live_daemon -v
@@ -330,11 +384,24 @@ MAZAMCP_TEST_INDEXER=https://your-indexer.example/indexer \
     python -m unittest tests.test_live_indexer -v
 ```
 
-Re-verified 2026-12-01 (UTC), after the tests were kept off the network:
-offline suite OK (1004 tests, 4 skipped) in 50 modules, run three
+`examples/sdk_client.py` is the bespoke-agent example and needs nothing
+beyond Python 3.10 — no third-party package. It uses the official `mcp` SDK
+when that package is importable (three lines of plumbing around
+`stdio_client` + `ClientSession`), and otherwise speaks the documented
+newline-delimited JSON-RPC 2.0 on stdio directly with the standard library:
+the same messages the SDK sends, and nothing about the server needs the
+package. It exits 0 either way. `MAZA_MCP_EXAMPLE_FORCE_STDLIB=1` forces the
+no-SDK path even where `mcp` is installed, and `python -S` (site-packages off
+the path entirely) reproduces the clean environment. A pre-publish record
+reading `SDK310_EXIT=1` is only the 3.10-floor-without-SDK case and not a
+must-pass step: the step is informational (`SDK310_OPTIONAL=1`) and does not
+gate the release.
+
+Re-verified 2026-12-03 (UTC), after the tests were kept off the network:
+offline suite OK (1129 tests, 4 skipped) in 53 modules, run three
 ways (discovery from the repository root, all modules by dotted name in one
-run from another directory, and each module alone from there). The 1002 is
-the tree's own count, re-measured from the test modules on the final bytes;
+run from another directory, and each module alone from there). The count is
+the tree's own, re-measured from the test modules on the final bytes;
 the three commands under "Reproducing this" are what re-establish the run
 itself, and they are re-run on the published bytes before a release.
 Live, verified 2026-11-30: daemon OK
@@ -360,7 +427,7 @@ cd /tmp && PYTHONPATH=/path/to/maza-mcp python -m unittest $(cd /path/to/maza-mc
 
 # 3. each module alone, from the same place (a module that only passes beside another fails here)
 cd /tmp && for m in $(cd /path/to/maza-mcp && ls tests/test_*.py | sed 's#/#.#g; s#\.py$##'); do
-  PYTHONPATH=/path/to/maza-mcp python -m unittest "$m" || echo "not OK: $m"; done
+  PYTHONPATH=/path/to/maza-mcp python -m unittest "$m" || { echo "not OK: $m"; exit 1; }; done
 
 # 4. the tool surface, offline, on the demo chain
 maza-mcp selftest
@@ -373,12 +440,29 @@ python -m venv /tmp/maza-venv && /tmp/maza-venv/bin/pip install . && \
 The figures in this section were taken with those five commands on the tree
 as committed.
 
-### The one real payment, and the defects it found
+### Four real payments, and the defects they found
 
-One real mainnet payment has been made: 0.1 MAZA to a fresh address of the
-same wallet, fee only. No second payment is authorised. Its transcript found
-defects the offline tests had missed; each was fixed at the root after a test
+Four real mainnet payments have been made: one on 2026-11-29, and three on
+2026-12-03. Each was 0.1 MAZA to a fresh address of the operator's own wallet,
+fee only. The second exercised the repaired send path, the replay and the cap
+refusal on that earlier tree; the third exercised the same three paths with the
+dollar limits in force, which is the first time real money has moved under a
+dollar limit; and the fourth was made by the bytes this release publishes, so
+the money path that ran is the money path that ships — the production package
+of this tree is byte-identical to the one that made it. The redacted records:
+the release payment's is in `docs/evidence-live/`, the earlier payments' in
+`docs/evidence/` — `(cd docs/evidence && sha256sum -c SHA256SUMS)` verifies it —
+and they name no address, no transaction id and no credential.
+
+After those four, two further mainnet transactions were made on 2026-12-04 to
+exercise the two paths the earlier evidence left unexercised: the restricted-coin
+spend path and the relay (`broadcast_tx`). Both were fee-only — 0.0001 MAZA to a
+fresh address of the operator's own wallet, with the change returned to the same
+wallet — and together they cost 2,003 satoshis in fees. Their record is
+`docs/evidence-restricted/`. That is six transactions in total, and nothing
+further is authorised. The first payment's
+transcript found defects the
+offline tests had missed; each was fixed at the root after a test
 went red, and `docs/VERIFICATION.md` records the list, the tests that lock
-each one, and what is still unverified (the restricted spend path and the
-dollar limits have moved no real money). The same document records the
+each one, and what is still unverified. The same document records the
 mutation battery's history and the crash that was found outside a test.

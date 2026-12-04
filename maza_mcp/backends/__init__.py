@@ -170,12 +170,20 @@ class Composite(Backend):
     daemon, status merged so an indexer that lags the node is visible."""
 
     def __init__(self, node, indexer):
+        # Two backends on two networks are two different chains: merging them would serve one
+        # chain's heights, addresses and coins as the other's, so the pair is refused instead of
+        # one network being written over the other.
+        if node.network != indexer.network:
+            raise BackendError(
+                "network_mismatch",
+                "The node backend is on the %s network and the indexer on %s. Refusing to mix networks: "
+                "configure both for one chain." % (node.network, indexer.network),
+                node_network=node.network, indexer_network=indexer.network)
         self.node = node
         self.indexer = indexer
         self.name = "%s+%s" % (node.name, indexer.name)
         self.simulated = False
         self.network = node.network
-        node.network = indexer.network = self.network
 
     def capabilities(self):
         return self.node.capabilities() | self.indexer.capabilities()
@@ -207,7 +215,7 @@ class Composite(Backend):
 
     def transaction(self, txid, resolve_inputs=True):
         try:
-            return self.indexer.transaction(txid)
+            return self.indexer.transaction(txid, resolve_inputs=resolve_inputs)
         except NotFound:
             # the indexer lags the node, or the node keeps a wallet copy without txindex
             return self.node.transaction(txid, resolve_inputs=resolve_inputs)

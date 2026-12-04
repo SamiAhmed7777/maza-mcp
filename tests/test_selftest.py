@@ -23,8 +23,8 @@ from maza_mcp import selftest  # noqa: E402
 
 NAMED_CHECKS = [
     "money", "addresses", "uri", "merkle and fees", "raw transaction decoding", "read tools",
-    "send, caps and ledger", "unknown outcome", "confirm step", "one payment at a time",
-    "protocol", "configuration guards", "dollar limits",
+    "send, caps and ledger", "unknown outcome", "confirm step", "payee list required",
+    "one payment at a time", "protocol", "configuration guards", "dollar limits",
 ]
 
 

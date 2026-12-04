@@ -110,18 +110,25 @@ def _redact(value, depth, seen):
 
 
 def _withheld(value):
-    """A free-text value: its length when it is text, a note when it is a structure, and itself when
-    it is not text at all - a number under ``note`` is not a note."""
+    """A free-text value: its length when it is text, a note when it is a structure, itself when
+    it is a number, and its TYPE when it is anything else.
+
+    A bytes object or an object of some class is not JSON: ``json.dump(..., default=str)`` would
+    write its contents into the line, so nothing that is not a string, a number or a structure
+    under a redacted key is ever passed on."""
     if isinstance(value, str):
         return "<redacted:%d chars>" % len(value)
     if isinstance(value, (dict, list, tuple)):
         return "<redacted:%s>" % type(value).__name__
-    return value
+    if value is None or isinstance(value, (int, float)):
+        return value
+    return {"<not json>": type(value).__name__}
 
 
 def _hashed(value):
     """A raw transaction: its sha256 and length. One split across a list is hashed as the JSON it
-    would be written as, so its pieces are not in the line either."""
+    would be written as, so its pieces are not in the line either. Anything that is neither text
+    nor a structure is type-recorded, never written."""
     if isinstance(value, str):
         return {"sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(), "chars": len(value)}
     if isinstance(value, (dict, list, tuple)):
@@ -130,7 +137,9 @@ def _hashed(value):
         except (TypeError, ValueError):
             return {"<not json>": type(value).__name__}
         return {"sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(), "chars": len(body)}
-    return value
+    if value is None or isinstance(value, (int, float)):
+        return value
+    return {"<not json>": type(value).__name__}
 
 
 def open_folder(folder, tighten=True):

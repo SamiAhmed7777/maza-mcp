@@ -20,15 +20,20 @@ The rules, inherited from the walletbench price module (DECISIONS.md D19):
   body, never a header. An error inside the fetch itself (an opener
   that raises something the client does not list) is ``client_failed``
   at once: it does not wait out the caller's deadline as a timeout.
-* HTTPS is required for public hosts: a plain-http URL is refused unless
-  the host is loopback (a daemon or indexer on 127.0.0.1). A remote
-  daemon is reached through an SSH tunnel or TLS, never over clear HTTP
-  with the RPC password in the clear. :func:`fetch` applies the rule
-  itself, before a request exists, so a caller that never asks
-  :func:`check_url` still cannot put a header or a body on the wire.
+* HTTPS is required for public hosts: a plain-http URL is refused unless the host is
+  loopback (a daemon or indexer on 127.0.0.1). "Loopback" is decided by the
+  ADDRESSES the name resolves to, never by its spelling: the name is resolved and
+  every address it resolves to must be a loopback address. A name that resolves to a
+  public address - or to both a loopback and a public one - is refused, and so is a
+  name that does not resolve at all (a name whose addresses are unknown is not
+  trusted). A remote daemon is reached through an SSH tunnel or TLS, never over clear
+  HTTP with the RPC password in the clear. :func:`fetch` applies the rule itself,
+  before a request exists, so a caller that never asks :func:`check_url` still cannot
+  put a header or a body on the wire.
 """
 
 import http.client
+import ipaddress
 import json
 import socket
 import threading
@@ -52,9 +57,40 @@ def build_opener():
 _default_open = build_opener().open
 
 
+def _resolved_addresses(host):
+    """Every address ``host`` resolves to, or None when it does not resolve.
+
+    A literal address resolves to itself without asking a name service. A scoped IPv6
+    literal (``fe80::1%eth0``) keeps its zone stripped before it is parsed; anything that
+    is not an address after that makes the whole answer unknown, never "trusted".
+    """
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError, OSError):
+        return None
+    addresses = []
+    for info in infos:
+        try:
+            addresses.append(ipaddress.ip_address(info[4][0].split("%", 1)[0]))
+        except (ValueError, IndexError):
+            return None
+    return addresses or None
+
+
 def is_loopback(host):
-    host = (host or "").lower()
-    return host in ("127.0.0.1", "localhost", "::1") or host.endswith(".localhost")
+    """True only when the name resolves and EVERY address it resolves to is loopback.
+
+    The judgement is on the addresses, not on the spelling: ``localhost`` is trusted because
+    it resolves to 127.0.0.1/::1, a name that is not spelled ``localhost`` is trusted when it
+    resolves only to loopback addresses, and a name that resolves to a public address (or to a
+    loopback and a public one at once) is not loopback. A name that does not resolve is not
+    loopback either: the caller is refused rather than trusted on its spelling.
+    """
+    host = (host or "").strip()
+    if not host:
+        return False
+    addresses = _resolved_addresses(host)
+    return bool(addresses) and all(address.is_loopback for address in addresses)
 
 
 def check_url(url, what="url"):

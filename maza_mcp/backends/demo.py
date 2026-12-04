@@ -98,32 +98,37 @@ class DemoBackend(Backend):
         # leaves the chain exactly as it was
         checked = [_positive_sats(sats, "demo: output %d" % n)
                    for n, (_address, sats) in enumerate(outputs)]
+        spent = []
         if inputs is not None:
             seen = set()
             for prev_txid, vout in inputs:
                 if (prev_txid, vout) in seen:
                     raise BackendError("invalid_input", "demo: input %s/%d is spent twice" % (prev_txid, vout))
                 seen.add((prev_txid, vout))
+                # A coin the chain does not hold is not an input: refused here, before the counter
+                # moves, with the module's own reason (a KeyError would escape the backend contract).
+                if (prev_txid, vout) not in self._utxos:
+                    raise BackendError("invalid_input", "demo: input %s/%d is not a coin this chain holds"
+                                       % (prev_txid, vout))
+                spent.append(self._utxos[(prev_txid, vout)])
+        input_total = COINBASE_SATS if inputs is None else sum(row["value_sats"] for row in spent)
+        output_total = sum(checked)
+        if output_total > input_total:
+            raise BackendError("insufficient_funds", "demo: outputs exceed inputs")
+        # Everything is validated: only now does a transaction take a name and a body.
         self._tx_counter += 1
         label = "%s:%d:%s" % (kind, self._tx_counter, ",".join("%s/%d" % (a, s) for a, s in outputs)[:80])
         internal = merkle.double_sha256(("maza-mcp-demo:tx:" + label).encode("utf-8"))
         txid = internal[::-1].hex()
         vin = []
-        input_total = 0
         if inputs is None:
             vin.append({"txid": None, "vout": None, "coinbase": True, "value_sats": None, "addresses": []})
-            input_total = COINBASE_SATS
         else:
-            for prev_txid, vout in inputs:
-                spent = self._utxos[(prev_txid, vout)]
-                vin.append({"txid": prev_txid, "vout": vout, "coinbase": False, "value_sats": spent["value_sats"],
-                            "addresses": [spent["address"]]})
-                input_total += spent["value_sats"]
+            for (prev_txid, vout), coin in zip(inputs, spent):
+                vin.append({"txid": prev_txid, "vout": vout, "coinbase": False, "value_sats": coin["value_sats"],
+                            "addresses": [coin["address"]]})
         vout = [{"n": n, "value_sats": sats, "script_type": "p2pkh", "addresses": [address]}
                 for n, ((address, _sats), sats) in enumerate(zip(outputs, checked))]
-        output_total = sum(checked)
-        if output_total > input_total:
-            raise BackendError("insufficient_funds", "demo: outputs exceed inputs")
         return {
             "txid": txid, "height": None, "confirmations": None, "blockhash": None, "blocktime": None,
             "time": self._block_time(self.height) + 30,

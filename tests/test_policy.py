@@ -133,7 +133,7 @@ class DailyCapTests(unittest.TestCase):
         policy.check(COIN)
 
     def test_a_restart_keeps_what_was_spent_today(self):
-        policy = _policy(self.state_dir, self.clock, per_tx=1, daily=2)
+        policy = _policy(self.state_dir, self.clock, per_tx=2, daily=2)  # the payment fits the per-tx cap
         _paid(policy, "k1", 2)
         restarted = _policy(self.state_dir, self.clock, per_tx=1, daily=2)  # same directory, new process
         self.assertEqual(restarted.spent_today(), (2 * COIN, 1))

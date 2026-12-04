@@ -157,14 +157,29 @@ def translate(exc):
         return exc
     code = exc.code
     message = (exc.message or "").strip()
-    if code == -5 and "invalid" in message.lower():
-        return BackendError("invalid_address", "The node rejected the address: %s" % message[:120])
-    if code == -8 and "out of range" in message.lower():
+    lowered = message.lower()
+    # RPC_INVALID_ADDRESS_OR_KEY (-5) is the node's class for "this address or key is not here".
+    # It is NOT one thing: the wallet's "Invalid or non-wallet transaction id" and a block hash
+    # the node does not hold are absences, a bad address is a bad address, and anything else the
+    # node raises under that code is the node's own failure - reported as itself, never as
+    # "not found", so a lookup this server could not complete is not read as one that found
+    # nothing.
+    if code == -5:
+        if "block not found" in lowered:
+            return BackendError("not_found", "Not found on this node.", rpc_code=code)
+        if "invalid or non-wallet transaction" in lowered or "no such mempool" in lowered or "no such txn" in lowered:
+            return BackendError("not_found", "Not found on this node.", rpc_code=code)
+        if "invalid" in lowered and "address" in lowered:
+            return BackendError("invalid_address", "The node rejected the address: %s" % message[:120], rpc_code=code)
+        return BackendError("rpc_error", "The node returned an error (-5): %s" % message[:160], rpc_code=code)
+    if code == -8 and "block height out of range" in lowered:
         # getblockhash on a height the chain has not reached: "not_found" says what an agent
         # needs (same wording the indexer backend uses) where "invalid parameter" says how it failed.
-        return BackendError("not_found", "No block at that height yet (the chain is at a lower height).")
+        # Only this text: createrawtransaction's locktime says "out of range" too, and a locktime
+        # is not a block.
+        return BackendError("not_found", "No block at that height yet (the chain is at a lower height).",
+                            rpc_code=code)
     table = {
-        -5: ("not_found", "Not found on this node."),
         -6: ("insufficient_funds", "Insufficient funds."),
         -13: ("wallet_locked", "The wallet is encrypted and locked. Unlock it on the node, or use a "
                                "low-balance hot wallet without a passphrase for agent spending."),
@@ -174,7 +189,7 @@ def translate(exc):
         -8: ("invalid_parameter", "The node rejected a parameter: %s" % message[:120]),
     }
     reason, text = table.get(code, ("rpc_error", "The node returned an error (%s): %s" % (code, message[:160])))
-    return BackendError(reason, text)
+    return BackendError(reason, text, rpc_code=code)
 
 
 class MazadBackend(Backend):
@@ -195,9 +210,23 @@ class MazadBackend(Backend):
             raise translate(exc)
 
     def capabilities(self):
+        """The caps this backend serves, and NOTHING it could not confirm.
+
+        READ, SEARCH, PROOF and ADMIN are what a mazad backend IS: its methods are here and its URL
+        is configured, so those tools are declared without a probe. WALLET and SPEND are not: they
+        exist only if the node holds a wallet, and only the node can say so. A probe that cannot
+        answer - a node that is down, a timeout - has confirmed nothing, so the wallet and spend
+        tools are NOT claimed (fail closed); the registry then does not list them. The operator
+        restarts once the node answers.
+        """
         caps = {READ, SEARCH, PROOF, ADMIN}
-        if self.wallet_available():
-            caps |= {WALLET, SPEND}
+        try:
+            if self.wallet_available():
+                caps |= {WALLET, SPEND}
+        except BackendError:
+            # The probe was inconclusive: no wallet capability is claimed, and no exception escapes
+            # into the registry (which would hide the caps this backend does serve).
+            pass
         return caps
 
     def wallet_available(self):
@@ -264,11 +293,12 @@ class MazadBackend(Backend):
             except BackendError as exc:
                 # Only the documented out-of-range answer means the chain has no such height:
                 # getblockhash raises RPC_INVALID_PARAMETER (-8) with "Block height out of range"
-                # (rpc/blockchain.cpp), which translate() names "not_found". Every other failure -
-                # the node refusing, going silent, or failing some other way (rpc_error) - is the
-                # node's own and is passed on unchanged, so a height this server could not read is
-                # never reported as one the chain does not have.
-                if exc.reason != "not_found":
+                # (rpc/blockchain.cpp), which translate() names "not_found" and marks with its code.
+                # Every other failure - the node refusing, going silent, or failing some other way
+                # (rpc_error, or a -5 that is not the height contract) - is the node's own and is
+                # passed on unchanged, so a height this server could not read is never reported as
+                # one the chain does not have.
+                if exc.reason != "not_found" or exc.details.get("rpc_code") != -8:
                     raise
                 raise NotFound("No block at height %d." % ref)
         elif isinstance(ref, str) and len(ref) == 64 and all(c in "0123456789abcdefABCDEF" for c in ref):

@@ -16,6 +16,7 @@ import errno
 import json
 import os
 import random
+import shutil
 import stat
 import sys
 import tempfile
@@ -158,6 +159,22 @@ class PairTests(unittest.TestCase):
                     limits.pair(currency, "5", "4", price)
                 self.assertEqual(refused.exception.code, "daily_below_payment")
                 self.assertIn("max_daily", refused.exception.message)
+
+    def test_a_maza_day_below_its_payment_is_stated_in_maza_not_in_dollars(self):
+        # the message formats the two limits: a MAZA pair was formatted with usd_text(), which
+        # prints a satoshi count as if the numbers were dollars. from_sats() and the unit name say
+        # what the limit actually is.
+        with self.assertRaises(limits.LimitsError) as refused:
+            limits.pair("maza", "2", "1")
+        self.assertEqual(refused.exception.code, "daily_below_payment")
+        self.assertIn("1.00000000 MAZA", refused.exception.message)
+        self.assertIn("2.00000000 MAZA", refused.exception.message)
+        self.assertNotIn("USD", refused.exception.message)
+        # the dollar branch says dollars, and still names both fields
+        with self.assertRaises(limits.LimitsError) as dollars:
+            limits.pair("usd", "5", "4", COIN_USD)
+        self.assertIn("4.00000000 USD", dollars.exception.message)
+        self.assertIn("5.00000000 USD", dollars.exception.message)
 
     def test_an_amount_the_grammar_refuses_names_its_field(self):
         with self.assertRaises(limits.LimitsError) as refused:
@@ -492,8 +509,6 @@ class StoredFileTests(_Store):
         self.assertEqual(error and error.code, "limits_unsafe")
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class DollarValueTests(unittest.TestCase):
@@ -542,3 +557,49 @@ class DollarProseTests(unittest.TestCase):
         for bad in (True, 1.5, "5", None):
             with self.assertRaises(limits.LimitsError):
                 limits.usd_short(bad)
+
+
+class StoredDollarLimitTests(unittest.TestCase):
+    """A stored dollar pair is validated as text and as order, not converted at a made-up price.
+
+    The file alone cannot say what a dollar buys: the conversion needs the price held NOW, and
+    that belongs to the payment layer (pair() at the held price), not to the read of the file.
+    """
+
+    def _write(self, max_send, max_daily):
+        folder = tempfile.mkdtemp(prefix="maza-mcp-limits-stored-")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = os.path.join(folder, "limits.json")
+        body = json.dumps({"version": 1, "currency": "usd", "max_send": max_send,
+                           "max_daily": max_daily, "updated": 1700000000}, sort_keys=True, separators=(",", ":"))
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        os.chmod(path, 0o600)
+        return path
+
+    def test_a_stored_dollar_pair_that_buys_no_satoshi_at_a_high_price_is_still_read(self):
+        path = self._write("0.00000001", "0.00000002")
+        stored, error = limits.read(path)
+        self.assertIsNone(error)
+        self.assertEqual((stored["max_send"], stored["max_daily"]), ("0.00000001", "0.00000002"))
+        refused = refusal_of(lambda: limits.pair("usd", "0.00000001", "0.00000002", "2"), limits.LimitsError)
+        self.assertEqual(refused.code, "amount_below_one_satoshi")
+
+    def test_reading_the_stored_file_does_not_convert_it_at_a_price(self):
+        # the file alone cannot say what a dollar buys: the read must not convert at a price it
+        # made up, so pair() (which needs one) is not called while the file is parsed
+        path = self._write("50.00000000", "200.00000000")
+        with mock.patch.object(limits, "pair", side_effect=limits.LimitsError("unpriced", "no price is held")):
+            stored, error = limits.read(path)
+        self.assertIsNone(error, error and error.message)
+        self.assertEqual(stored["max_send"], "50.00000000")
+
+    def test_a_stored_pair_whose_day_is_below_its_payment_is_corrupt(self):
+        path = self._write("5.00000000", "1.00000000")
+        stored, error = limits.read(path)
+        self.assertIsNone(stored)
+        self.assertEqual(error.code, "limits_corrupt")
+
+
+if __name__ == "__main__":
+    unittest.main()

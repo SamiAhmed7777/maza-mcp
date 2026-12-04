@@ -49,6 +49,20 @@ class StampTests(unittest.TestCase):
             "usd": "1.00000000", "source": "x", "pair": None, "last": None, "quote": None,
             "quote_usd": None, "updated_at": None, "age_s": 0, "stale": False})
 
+    def test_the_stale_boundary_is_nine_hundred_seconds_unrounded(self):
+        # 899 s is converted at; 900 s is not. The age is compared before it is truncated for
+        # display: a quote 900.9 s old used to report age 900 and read as fresh.
+        pair = Pair("MAZA_BTC", "MAZA", "BTC", Decimal("0.0005"), Decimal("1000"))
+
+        def marked(age):
+            return price._result(Decimal("10"), "x", pair, Decimal("20000"), 1000, 1000 + age, [])["price"]
+
+        for age, stale in ((0, False), (899, False), (899.9, False), (900, True), (900.9, True), (901, True)):
+            with self.subTest(age=age):
+                quote = marked(age)
+                self.assertEqual(quote["stale"], stale, quote)
+                self.assertEqual(quote["age_s"], int(age), quote)
+
 
 class LadderTests(unittest.TestCase):
     """The ladder through PriceCache.snapshot(), both upstreams scripted."""
@@ -178,8 +192,12 @@ class LadderTests(unittest.TestCase):
         cache = self.cache(ok([row("BTC", "0.0005", "1000", "MAZA_BTC")]), None,
                            {164: web("MAZA", "0.05"), 1: web("BTC", "20000")})
         cache.snapshot()
-        self.clock.now = T + 900
+        self.clock.now = T + 899
         self.assertFalse(self.held(cache)["price"]["stale"])
+        self.clock.now = T + 900  # the line itself is stale: 899 s is converted at, 900 s is not
+        at_the_line = self.held(cache)["price"]
+        self.assertEqual((at_the_line["stale"], at_the_line["age_s"], at_the_line["usd"]),
+                         (True, 900, "10.00000000"))
         self.clock.now = T + 901
         late = self.held(cache)["price"]
         self.assertEqual((late["stale"], late["age_s"], late["usd"]), (True, 901, "10.00000000"))

@@ -251,7 +251,9 @@ def cmd_limit(args):
     try:
         written = limits.write(path, currency, amounts["send"], amounts["daily"])
     except limits.LimitsError as exc:  # every rule is checked again on the canonical text
-        return _refuse(exc.message)
+        # the write's own message names the failing step and its cause; the path is added here,
+        # where it is known, so an operator can see WHICH file could not be written
+        return _refuse("%s (the limits file is %s)" % (exc.message, path))
     print("Spend limits changed: per payment %s -> %s, per day %s -> %s." % (
         "(none before)" if before["send"] is None else _amount_for_prose(currency, before["send"]),
         _amount_for_prose(currency, written["max_send"]),

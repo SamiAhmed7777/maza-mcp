@@ -130,12 +130,18 @@ class CrashAfterAcceptanceTests(unittest.TestCase):
 
     def test_a_crash_while_the_payment_was_being_sent_is_unknown_and_charged(self):
         class Crashing:
+            def capabilities(self):
+                # A test double says what it can do: the registry no longer guesses a capability
+                # from the configuration, so a bare object exposes nothing.
+                return {"spend"}
+
             def send(self, *args, **kwargs):
                 raise RuntimeError("the node's answer could not be read")
 
         config = Config(mode="rpc", network="main", state_dir=tempfile.mkdtemp(prefix="maza-mcp-crash-"),
                         price_enabled=False, audit_enabled=False, allow_send=True, max_send_maza="10",
-                        max_daily_maza="10", confirm_send=False, rpc_url="http://127.0.0.1:1")
+                        max_daily_maza="10", confirm_send=False, rpc_url="http://127.0.0.1:1",
+                        allow_to=(main_address(),))
         config.validate()
         tools = MazaTools(config, backend=Crashing())
         payee = main_address()  # the tool layer checks the address before anything; the node never sees it here
@@ -174,7 +180,8 @@ class ReservedNoteTests(unittest.TestCase):
     def test_through_the_dispatcher_it_is_not_an_unknown_outcome_and_nothing_is_charged(self):
         config = Config(mode="rpc", network="main", state_dir=tempfile.mkdtemp(prefix="maza-mcp-note-"),
                         price_enabled=False, audit_enabled=False, allow_send=True, max_send_maza="10",
-                        max_daily_maza="10", confirm_send=False, rpc_url="http://127.0.0.1:1")
+                        max_daily_maza="10", confirm_send=False, rpc_url="http://127.0.0.1:1",
+                        allow_to=(main_address(),))
         config.validate()
         tools = MazaTools(config, backend=backend(Node(**script(sendtoaddress=self.refusing))))
         payment = {"to_address": main_address(), "amount_maza": "1", "idempotency_key": "note-0001",

@@ -350,5 +350,34 @@ class DurabilityTests(WriteCase):
         self.assertEqual(os.listdir(self.dir), [limits.LIMITS_FILENAME])
 
 
+
+
+class ShortWriteTests(WriteCase):
+    def test_a_write_that_takes_only_part_of_its_bytes_is_completed(self):
+        # os.write may take seven bytes of a hundred: the rest is asked for, and the pair that lands
+        # is the whole new one - not a file cut short and renamed over the valid one
+        limits.write(self.path, "usd", "50.00000000", "200.00000000")
+        real = os.write
+        calls = {"n": 0}
+
+        def partial(descriptor, data):
+            calls["n"] += 1
+            return real(descriptor, data[:7]) if calls["n"] == 1 else real(descriptor, data)
+
+        with mock.patch("os.write", side_effect=partial):
+            limits.write(self.path, "usd", "9.00000000", "9.00000000")
+        stored, error = limits.read(self.path)
+        self.assertIsNone(error)
+        self.assertEqual((stored["max_send"], stored["max_daily"]), ("9.00000000", "9.00000000"))
+        self.assertEqual(sorted(os.listdir(self.dir)), [limits.LIMITS_FILENAME])
+
+    def test_a_write_that_takes_nothing_is_refused_and_leaves_the_old_pair(self):
+        before = self.store_pair()
+        with mock.patch("os.write", side_effect=lambda descriptor, data: 0):
+            refused = self.refusal(lambda: limits.write(self.path, "usd", "9.00000000", "9.00000000"))
+        self.assertEqual(refused[0], "limits_unwritable")
+        self.assert_only_the_old_file_is_left(before)
+
+
 if __name__ == "__main__":
     unittest.main()

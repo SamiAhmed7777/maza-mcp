@@ -207,8 +207,14 @@ class NoPriceTests(unittest.TestCase):
         self.assertEqual(refused["error"]["code"], "limits_unpriced")
         self.assertEqual(refused["error"]["message"],
                          "No MAZA price is held that a dollar limit can be converted at (the price held is "
-                         "901 s old, and only a price 900 s old or younger is converted at), so the limits "
-                         "cannot be applied. Nothing was sent. Ask again in a moment, or state the limits in MAZA.")
+                         "901 s old, and only a price younger than 900 s is converted at. The other choice is "
+                         "a FRESH quote: get_price asks the feeds now (the venue is retried every 60 s and the "
+                         "dollar rates every 600 s, and a round that answers replaces this one), so ask again "
+                         "once a fresh quote is held. A dollar limit has a second way round that needs no price "
+                         "at all: state it in coins with MAZA_MCP_MAX_SEND_MAZA and MAZA_MCP_MAX_DAILY_MAZA (or "
+                         "set_spend_limits with max_send_maza and max_daily_maza). There is no pinned price to "
+                         "convert at: this server holds no override, and a stale quote is never converted at.), "
+                         "so the limits cannot be applied. Nothing was sent.")
         self.assertEqual((old.policy.spent_today(), len(old.backend.mempool)), ((0, 0), 0))
 
     def test_a_stale_price_blocks_the_preview_too(self):
@@ -241,10 +247,15 @@ class NoPriceTests(unittest.TestCase):
         self.assertEqual(any("converted at it" in line for line in shown["result"]["warnings"]), False,
                          shown["result"]["warnings"])  # the sentence that used to say the limits were
 
-    def test_fifteen_minutes_is_the_line_and_the_mark_is_what_is_read(self):
-        # The operator's decision, in seconds; the cache sets its mark at exactly this age (test_price_cache).
+    def test_fifteen_minutes_is_the_line_and_the_age_is_what_is_read(self):
+        # The operator's decision, in seconds; 899 s is converted at and 900 s is not. The age is
+        # checked as well as the mark, so a quote that reaches this rule marked fresh at the line
+        # (a caller-assembled quote, or one from before the unrounded comparison) is still refused.
         self.assertEqual(price.STALE_AFTER_S, 900)
-        self.assertEqual(payment(server(prices=Prices(age=900, stale=False)), "1")["ok"], True)  # at the line
+        self.assertEqual(payment(server(prices=Prices(age=899, stale=False)), "1")["ok"], True)
+        at_the_line = payment(server(prices=Prices(age=900, stale=False)), "1")
+        self.assertEqual(at_the_line["ok"], False, at_the_line)
+        self.assertEqual(at_the_line["error"]["code"], "limits_unpriced")
         past = payment(server(prices=Prices(age=901, stale=True)), "1")
         self.assertEqual(past["ok"], False, past)
         self.assertEqual(past["error"]["code"], "limits_unpriced")

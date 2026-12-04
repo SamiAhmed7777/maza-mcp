@@ -227,9 +227,15 @@ class BroadcastCapTests(unittest.TestCase):
         self.relay = _Relay()
 
     def _server(self, **extra):
-        """A mainnet-facing rpc server with sending off; `extra` says what else is on."""
+        """A mainnet-facing rpc server with sending off; `extra` says what else is on.
+
+        The payee list names the one address the test transactions pay: a relay is held to the
+        list as `send` is, so a server that may relay without one relays nothing.
+        """
+        fields = dict(allow_to=(addresses.demo_address("raw", "main"),))
+        fields.update(extra)
         config = Config(mode="rpc", network="main", state_dir=self.state_dir, price_enabled=False,
-                        audit_enabled=False, rpc_url="http://127.0.0.1:12832", **extra)
+                        audit_enabled=False, rpc_url="http://127.0.0.1:12832", **fields)
         config.validate()
         backend = MazadBackend(url=config.rpc_url, rpc=self.relay, network="main")
         return MazaTools(config, backend=backend, secret=b"broadcast-cap-test-secret")
@@ -325,6 +331,43 @@ class SendTextTests(unittest.TestCase):
         again = tools.handle("send", {"to_address": payee, "amount_maza": "1", "idempotency_key": "text-0001"})
         self.assertTrue(again["result"]["replayed"], again)  # answered from the ledger: nothing was sent twice
         self.assertEqual(again["result"]["to_address"], envelope["result"]["to_address"])
+
+
+
+
+class UncappedSimulatedTokenTests(unittest.TestCase):
+    """A simulated server has sending on without caps; a preview_token is still one-use.
+
+    The caps are what a real server adds; the confirmation step is not part of them. Before the
+    fix, use_token() ran only inside the capped branch of pay(), so a demo server (send on, no
+    caps) never consumed a token and the same preview paid twice under two idempotency keys.
+    """
+
+    def setUp(self):
+        config = Config(mode="demo", network="main", state_dir=tempfile.mkdtemp(prefix="maza-mcp-sendguards-"),
+                        price_enabled=False, audit_enabled=False, confirm_send=True)
+        config.validate()
+        self.tools = MazaTools(config, prices=None)
+        self.bob = self.tools.backend.bob
+
+    def _payment(self, key):
+        return {"to_address": self.bob, "amount_maza": "1", "idempotency_key": key}
+
+    def test_a_simulated_send_without_caps_uses_up_its_preview_token(self):
+        self.assertTrue(self.tools.send_enabled)
+        self.assertFalse(self.tools._capped)
+        token = self.tools.handle("preview_send", self._payment("sim-0001"))["result"]["preview_token"]
+        paid = self.tools.handle("send", dict(self._payment("sim-0001"), preview_token=token))
+        self.assertTrue(paid["ok"], paid)
+        # the token is bound to its key, so a different key is refused at the token; a same-key
+        # retry would be answered from the ledger. Either way the token buys nothing a second time.
+        again = self.tools.handle("send", dict(self._payment("sim-0002"), preview_token=token))
+        self.assertFalse(again["ok"], again)
+        self.assertIn(again["error"]["code"], ("preview_used", "preview_mismatch"), again)
+        self.assertEqual(len(self.tools.backend.mempool), 1)
+        # a simulated send is a send: the one payment it made is charged once, and the refused
+        # second attempt adds nothing to the day's total or its count
+        self.assertEqual(self.tools.policy.spent_today(), (100000000, 1))
 
 
 if __name__ == "__main__":

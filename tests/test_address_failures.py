@@ -244,7 +244,10 @@ class InspectRefusalTests(unittest.TestCase):
         for version, length in ((0, 19), (0, 33), (17, 2)):  # not a 20- or 32-byte v0 program; a version over 16
             with self.subTest((version, length)):
                 text = test_addresses.Bech32Tests._program_of(version, length)
-                self.assertIsNotNone(addresses.bech32_decode(text))  # the checksum holds
+                # the shared helper writes v0 with Bech32 and v1..16 with Bech32m; a version over 16
+                # is written Bech32m too, so the premise is that its checksum holds under that constant
+                constant = addresses._BECH32_CONST if version == 0 else addresses._BECH32M_CONST
+                self.assertIsNotNone(addresses.bech32_decode(text, constant))  # the checksum holds
                 self.assertEqual(self.refused(text), (False, None, None, None, self.REASON))
 
     def test_a_bech32_shaped_string_with_another_chain_s_prefix_is_named_by_that_prefix(self):
@@ -277,6 +280,97 @@ class InspectRefusalTests(unittest.TestCase):
         # and a MAZA address - base58 or bech32 - is never taken for a foreign one
         self.assertTrue(addresses.inspect(addresses.base58check_encode(50, PROGRAM_20))["valid"])
         self.assertTrue(addresses.inspect(MAZA_V0_20)["valid"])
+
+
+# The BIP-173 rule each invalid vector breaks, named as this module names it. The decoder checks
+# them in this order: printable range, mixed case, length, separator present, prefix non-empty,
+# at least six checksum characters, alphabet, checksum. A vector the BIP labels by where the
+# defect sits in the checksum (0xFF) is refused here by the earlier printable-range rule.
+RULE_OF_BIP_REASON = {
+    "HRP character out of range": "character outside the printable range",
+    "overall max length exceeded": "string longer than 90 characters",
+    "No separator character": "no separator character",
+    "Empty HRP": "empty human-readable part",
+    "empty HRP": "empty human-readable part",
+    "Invalid data character": "character outside the bech32 alphabet",
+    "Too short checksum": "fewer than six checksum characters",
+    "Invalid character in checksum": "character outside the printable range",
+    "checksum calculated with uppercase form of HRP": "checksum does not verify",
+}
+
+
+class Bech32RuleDiagnosisTests(unittest.TestCase):
+    """The rule that refuses each BIP-173 vector, asserted DIRECTLY.
+
+    Refusing a string is half the claim; the other half is that the module refuses it for the
+    reason the BIP gives. ``bech32_problem`` names that rule, and every vector is checked
+    against the rule its own label states - so a decoder that refused everything for one
+    accidental reason could not pass this class.
+    """
+
+    def problem(self, text):
+        problem = getattr(addresses, "bech32_problem", None)
+        if problem is None:
+            raise AssertionError("the module exposes no bech32_problem(): the rule that refuses a "
+                                 "string cannot be asserted directly")
+        return problem(text)
+
+    def test_every_invalid_vector_is_refused_by_the_rule_the_bip_names(self):
+        for text, reason in BIP173_INVALID:
+            with self.subTest(reason):
+                self.assertEqual(self.problem(text), RULE_OF_BIP_REASON[reason], repr(text))
+                self.assertIsNone(addresses.bech32_decode(text), text)  # and the decoder agrees
+
+    def test_every_valid_vector_breaks_no_rule(self):
+        for text in BIP173_VALID:
+            with self.subTest(text=text):
+                self.assertIsNone(self.problem(text))
+                self.assertIsNotNone(addresses.bech32_decode(text))
+
+    def test_the_checksum_rule_is_the_polymod_and_not_a_rejection_of_everything(self):
+        # one character changed in the checksum: the only rule broken is the checksum itself
+        corrupted = MAZA_V0_20[:-1] + ("q" if MAZA_V0_20[-1] != "q" else "p")
+        self.assertEqual(self.problem(corrupted), "checksum does not verify")
+        self.assertIsNone(self.problem(MAZA_V0_20))
+
+
+class AddressSourceCitationTests(unittest.TestCase):
+    """The parameters are cited from a source a reader can fetch and check.
+
+    ``addresses.py`` names MazaCore's ``src/chainparams.cpp`` at tag 0.16.4, commit 03e8f72, lines
+    175-181, 305-311 and 410-416. Those lines (read at the tag: ``git show
+    0.16.4:src/chainparams.cpp``) carry exactly the values asserted below, so the citation is
+    reproducible without trusting this tree: the test reads the citation out of the module and
+    pins the values the cited lines state.
+    """
+
+    def source(self):
+        import os
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(addresses.__file__))),
+                            "maza_mcp", "addresses.py")
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_the_module_cites_the_tag_commit_and_lines_it_is_checked_against(self):
+        text = self.source()
+        for needle in ("0.16.4", "03e8f72", "175-181", "305-311", "410-416"):
+            self.assertIn(needle, text)
+
+    def test_the_cited_lines_state_the_parameters_the_table_holds(self):
+        # verbatim from `git show 0.16.4:src/chainparams.cpp`, at the cited line numbers
+        cited = {
+            "main": {"p2pkh": 50, "p2sh": 9, "hrp": "maza"},
+            "test": {"p2pkh": 88, "p2sh": 188, "hrp": "tmaza"},
+            "regtest": {"p2pkh": 140, "p2sh": 19, "hrp": "rmaza"},
+        }
+        self.assertEqual(addresses.NETWORKS, cited)
+        # and the decoder maps each version byte to exactly that network, one at a time
+        for network, params in cited.items():
+            for kind, version in (("p2pkh", params["p2pkh"]), ("p2sh", params["p2sh"])):
+                address = addresses.base58check_encode(version, PROGRAM_20)
+                report = addresses.inspect(address)
+                self.assertEqual((report["valid"], report["kind"], report["network"]),
+                                 (True, kind, network), (network, kind))
 
 
 if __name__ == "__main__":

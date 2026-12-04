@@ -217,6 +217,15 @@ class PriceTests(ReadToolsCase):
         tiny = make_tools(price=FixedPrice("1000000")).handle("convert", {"to": "maza", "usd": "0.00000001"})
         refusal(tiny, "invalid_argument")        # less than one satoshi at that rate
 
+    def test_the_summary_reports_the_direction_that_was_converted(self):
+        # The agent-facing text must say what was converted into what. Before: it always formatted
+        # "<amount_maza_short> = <usd> USD", so a to=maza conversion read "None = 1.00 USD".
+        tools = make_tools(price=FixedPrice("0.5"))
+        to_usd = tools.handle("convert", {"to": "usd", "amount_maza": "2"})
+        self.assertEqual(to_usd["text"], "2.00 MAZA = 1.00 USD at 0.5 USD/MAZA (indicative).")
+        to_maza = tools.handle("convert", {"to": "maza", "usd": "1"})
+        self.assertEqual(to_maza["text"], "1.00 USD = 2.00 MAZA at 0.5 USD/MAZA (indicative).")
+
     def test_a_test_network_is_never_priced(self):
         tools = make_tools(network="test", price=FixedPrice("0.5"))
         price = tools.handle("get_price", {})["result"]
@@ -229,8 +238,14 @@ class PriceTests(ReadToolsCase):
         refused = tools.handle("convert", {"to": "usd", "amount_maza": "2"})
         refusal(refused, "price_unavailable")
         self.assertEqual(refused["error"]["message"],
-                         "No conversion is made: the price held is 3600 s old, and only a price 900 s old or "
-                         "younger is converted at. Never guess a rate; get_price shows the price with its age.")
+                         "No conversion is made: the price held is 3600 s old, and only a price younger than "
+                         "900 s is converted at. The other choice is a FRESH quote: get_price asks the feeds now "
+                         "(the venue is retried every 60 s and the dollar rates every 600 s, and a round that "
+                         "answers replaces this one), so ask again once a fresh quote is held. A dollar limit has "
+                         "a second way round that needs no price at all: state it in coins with "
+                         "MAZA_MCP_MAX_SEND_MAZA and MAZA_MCP_MAX_DAILY_MAZA (or set_spend_limits with "
+                         "max_send_maza and max_daily_maza). There is no pinned price to convert at: this server "
+                         "holds no override, and a stale quote is never converted at. Never guess a rate.")
         shown = tools.handle("get_price", {})["result"]["price"]
         self.assertEqual((shown["usd"], shown["age_s"], shown["stale"]), ("0.5", 3600, True))
 

@@ -263,7 +263,8 @@ class RelayTests(unittest.TestCase):
     def setUp(self):
         self.relay = Relay()
         self.tools = rpc_server(tempfile.mkdtemp(prefix="maza-mcp-tool-plumbing-"), self.relay,
-                                allow_broadcast=True, max_send_maza="10", max_daily_maza="10")
+                                allow_broadcast=True, max_send_maza="10", max_daily_maza="10",
+                                allow_to=(addresses.demo_address("raw", "main"),))
 
     def test_a_relayed_transaction_replayed_from_the_ledger_carries_its_decoding(self):
         args = {"raw_tx_hex": raw_tx(100_000_000), "idempotency_key": "relay-0001"}
@@ -413,7 +414,8 @@ class SummaryTextTests(unittest.TestCase):
     def test_a_payment_on_a_real_chain_says_it_was_broadcast_and_its_replay_says_nothing_moved(self):
         node = Node(**script(sendtoaddress=lambda node_, *params: "cd" * 32))
         tools = rpc_server(tempfile.mkdtemp(prefix="maza-mcp-tool-plumbing-"), node,
-                           allow_send=True, max_send_maza="10", max_daily_maza="10")
+                           allow_send=True, max_send_maza="10", max_daily_maza="10",
+                           allow_to=(main_address(),))
         paid = {"to_address": main_address(), "amount_maza": "1", "idempotency_key": "real-note-0001"}
         # The key is required here as it is in send: without it this tool cannot say whether send
         # would go through, so it refuses rather than promise.

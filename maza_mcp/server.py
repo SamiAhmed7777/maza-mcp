@@ -16,10 +16,12 @@ The contract kept here (modelcontextprotocol.io, Transports / Server):
 * A message that is not a well-formed JSON-RPC 2.0 request - no method,
   a method that is not a string, a ``jsonrpc`` marker that is not
   ``"2.0"``, an ``id`` that is not a string/number/null, ``params`` that
-  are not an object - is refused with a coded error BEFORE dispatch, so
-  no tool (and nothing that can spend money) is reached. A notification
-  with ``params`` that are not an object gets no answer (a notification
-  never does): it is dropped, and the drop is logged.
+  are present and not an object (an explicit ``null`` included) - is
+  refused with a coded error BEFORE dispatch, so no tool (and nothing that
+  can spend money) is reached. An ABSENT ``params`` member is the one form
+  that means "no parameters" and is read as {}. A notification with
+  ``params`` that are not an object gets no answer (a notification never
+  does): it is dropped, and the drop is logged.
 * JSON, and only JSON, is accepted: ``NaN`` and ``Infinity`` are tokens
   Python's ``json`` module takes and RFC 8259 does not have. They are
   refused at the parser (a PARSE_ERROR, like any other unreadable line),
@@ -163,10 +165,11 @@ class McpStdioServer:
         if not isinstance(method, str) or not method:
             if "result" in message or "error" in message:
                 return None  # a response to a request this server never makes: ignore
-            if "id" in message:
-                # recognisable as a request by its id: it must not wait for an answer that never comes
-                return self._error(_echoable(message["id"]), INVALID_REQUEST, "Not a JSON-RPC request: no method.")
-            return None
+            # Anything else is not a request this server can answer, and JSON-RPC says an invalid
+            # request is answered with an error whose id is null - including one that carries no id
+            # at all, which is not a notification (a notification has a method).
+            return self._error(_echoable(message["id"]) if "id" in message else None,
+                               INVALID_REQUEST, "Not a JSON-RPC request: no method.")
         if message.get("jsonrpc") != "2.0":
             return self._error(_echoable(message.get("id")), INVALID_REQUEST,
                                'Not a JSON-RPC 2.0 message: "jsonrpc" must be "2.0".')
@@ -174,10 +177,12 @@ class McpStdioServer:
         if "id" in message and _echoable(request_id) is not request_id:
             return self._error(None, INVALID_REQUEST,
                                "Not a JSON-RPC request: id must be a string, a number or null.")
-        params = message.get("params")
-        if params is None:
-            params = {}
+        params = message["params"] if "params" in message else {}
         if not isinstance(params, dict):
+            # JSON-RPC 2.0: ``params`` MAY be omitted, but when it is present it must be a
+            # structured value - this server's contract is an object. An explicit ``null`` is a
+            # present member of the wrong type, not "no parameters": folding it into {} let a
+            # malformed request (and a malformed tools/call) look valid and reach the dispatcher.
             if "id" not in message:
                 # A notification has no answer to carry the refusal, so it is dropped and the
                 # drop is logged: notifications/initialized with [1] must not open the session.

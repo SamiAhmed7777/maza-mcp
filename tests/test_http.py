@@ -9,10 +9,12 @@ refused off loopback; credentials in a URL are refused). What is asserted about 
 the server received.
 """
 import os
+import socket
 import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -293,28 +295,124 @@ class FetchUrlPolicyTests(unittest.TestCase):
             self.assertEqual(len(sent), 1, target)
 
 
+def allowed(url, what="rpc url"):
+    """check_url accepts ``url``; a refusal fails the test by assertion (never an escaping ERROR)."""
+    try:
+        http.check_url(url, what=what)
+    except ValueError as exc:
+        raise AssertionError("%s was refused where it is allowed: %s" % (url, exc)) from exc
+
+
+def refused(url, what="rpc url"):
+    """The ValueError check_url raises for ``url``; acceptance fails the test by assertion."""
+    try:
+        http.check_url(url, what=what)
+    except ValueError as exc:
+        return exc
+    raise AssertionError("%s was accepted where a refusal was expected" % url)
+
+
 class UrlTests(unittest.TestCase):
     def test_https_is_accepted_and_plain_http_only_on_loopback(self):
-        http.check_url("https://example.com/indexer")
-        for host in ("127.0.0.1", "localhost", "[::1]", "node.localhost"):
-            http.check_url("http://%s:8332/" % host, what="rpc url")
-        with self.assertRaises(ValueError) as refused:
-            http.check_url("http://example.com:8332/", what="rpc url")
-        self.assertIn("plain http", str(refused.exception))
-        self.assertIn("rpc url", str(refused.exception))
+        allowed("https://example.com/indexer")
+        for host in ("127.0.0.1", "localhost", "[::1]", "127.0.0.2"):
+            allowed("http://%s:8332/" % host)
+        failure = refused("http://example.com:8332/")
+        self.assertIn("plain http", str(failure))
+        self.assertIn("rpc url", str(failure))
 
     def test_credentials_a_foreign_scheme_or_no_host_are_refused(self):
-        for bad in ("http://user:placeholder@127.0.0.1:8332/", "ftp://127.0.0.1/", "http:///path",
+        for bad in ("http://user:***@127.0.0.1:8332/", "ftp://127.0.0.1/", "http:///path",
                     "example.com:8332", ""):
             with self.assertRaises(ValueError, msg=bad):
                 http.check_url(bad, what="rpc url")
 
-    def test_is_loopback_names_the_loopback_hosts_and_no_other(self):
-        for host in ("127.0.0.1", "LOCALHOST", "::1", "a.localhost"):
+    def test_is_loopback_judges_the_addresses_a_name_resolves_to(self):
+        # 127.0.0.0/8 is loopback, not only 127.0.0.1; a name is loopback only when EVERY address
+        # it resolves to is. (Before: the spelling was judged, so 127.0.0.2 was "not loopback" and
+        # any name that looked like localhost was trusted without asking what it resolved to.)
+        for host in ("127.0.0.1", "127.0.0.2", "LOCALHOST", "localhost", "::1"):
             self.assertTrue(http.is_loopback(host), host)
-        for host in ("127.0.0.2", "example.com", "localhost.example.com", "127.0.0.1.example.com",
+        for host in ("example.com", "localhost.example.com", "127.0.0.1.example.com",
                      "xlocalhost", "", None):
             self.assertFalse(http.is_loopback(host), host)
+
+
+class LoopbackResolutionTests(unittest.TestCase):
+    """Plain http is allowed only when the name resolves, and resolves ONLY to loopback addresses.
+
+    A hostname is a claim, not an address: "localhost" is trusted because it resolves to
+    127.0.0.1/::1, and a name that resolves to a public address - or to a loopback and a public
+    address at once - is refused. A name that does not resolve is refused too, never trusted.
+    """
+
+    def resolving(self, *addresses):
+        def fake(host, port, *args, **kwargs):
+            family = socket.AF_INET6 if ":" in addresses[0] else socket.AF_INET
+            return [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (address, 0))
+                    for address in addresses]
+        return mock.patch("maza_mcp.http.socket.getaddrinfo", side_effect=fake)
+
+    def failing_resolution(self):
+        return mock.patch("maza_mcp.http.socket.getaddrinfo",
+                          side_effect=socket.gaierror(-2, "Name or service not known"))
+
+    def test_localhost_is_allowed_because_it_resolves_to_loopback(self):
+        self.assertTrue(http.is_loopback("localhost"))
+        allowed("http://localhost:8332/")  # no exception
+
+    def test_the_loopback_literal_is_allowed(self):
+        self.assertTrue(http.is_loopback("127.0.0.1"))
+        allowed("http://127.0.0.1:8332/")
+
+    def test_a_name_that_resolves_only_to_loopback_is_allowed_though_it_is_not_spelled_localhost(self):
+        # the positive proof that the ADDRESSES decide: this name is not in any trusted list
+        with self.resolving("127.0.0.1"):
+            self.assertTrue(http.is_loopback("daemon.internal.test"))
+            allowed("http://daemon.internal.test:8332/")
+
+    def test_localhost_resolving_to_a_public_address_is_refused(self):
+        # the hostile-resolution case: the spelling says localhost, the address says otherwise
+        with self.resolving("93.184.216.34"):
+            self.assertFalse(http.is_loopback("localhost"))
+            self.assertIn("plain http", str(refused("http://localhost:8332/")))
+
+    def test_a_name_that_resolves_to_a_public_address_is_refused(self):
+        with self.resolving("93.184.216.34"):
+            self.assertFalse(http.is_loopback("indexer.test"))
+            self.assertIn("plain http", str(refused("http://indexer.test:8332/")))
+
+    def test_a_name_that_resolves_to_loopback_and_public_is_refused(self):
+        with self.resolving("127.0.0.1", "93.184.216.34"):
+            self.assertFalse(http.is_loopback("split.test"))
+            refused("http://split.test:8332/")
+
+    def test_a_name_that_does_not_resolve_is_refused(self):
+        with self.failing_resolution():
+            self.assertFalse(http.is_loopback("nowhere.test"))
+            self.assertIn("plain http", str(refused("http://nowhere.test:8332/")))
+        # and a real name that does not resolve on this host (RFC 6761 reserves .invalid)
+        self.assertFalse(http.is_loopback("no-such-host.invalid"))
+
+    def test_a_public_https_target_needs_no_loopback_resolution(self):
+        allowed("https://example.com/indexer")  # https is accepted whatever it resolves to
+
+    def test_a_fetch_to_a_name_resolving_public_is_refused_before_the_transport(self):
+        sent = []
+
+        def open_it(request, timeout):
+            sent.append(request)
+            raise OSError("the test never lets a request leave")
+
+        with self.resolving("93.184.216.34"):
+            try:
+                http.fetch("http://indexer.test:8332/", 2, headers={"Authorization": "Basic dXNlcjpwYXNz"},
+                           opener=open_it)
+            except ValueError as exc:
+                self.assertIn("plain http", str(exc))
+            else:
+                raise AssertionError("the fetch was not refused: the transport saw %r" % (sent,))
+        self.assertEqual(sent, [])
 
 
 if __name__ == "__main__":

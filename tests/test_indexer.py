@@ -211,9 +211,14 @@ class DegradedIndexerTests(unittest.TestCase):
     def test_a_crawler_stalled_for_more_than_five_minutes_is_flagged(self):
         stalled = backend(answering({"/health": dict(HEALTH, crawler_progress_age_s=301.7)})).status()
         self.assertEqual(stalled["warnings"], ["The indexer crawler has not made progress for 301 seconds."])
-        for age in (300, 0, 12.5, "301", None):
+        for age in (300, 0, 12.5, None):
             fresh = backend(answering({"/health": dict(HEALTH, crawler_progress_age_s=age)})).status()
             self.assertEqual(fresh["warnings"], [], age)
+        # a string where an age belongs is malformed remote data: it is refused, not read as "fresh"
+        # (this used to be accepted silently, which is the leniency the merkle-root defect names)
+        refused = refusal_of(lambda: backend(answering(
+            {"/health": dict(HEALTH, crawler_progress_age_s="301")})).status(), BackendError)
+        self.assertEqual(refused.reason, "indexer_bad_response")
 
     def test_an_indexer_on_another_chain_is_flagged_with_both_names(self):
         status = backend(answering({"/health": dict(HEALTH, chain="test")})).status()
@@ -488,6 +493,95 @@ class TransactionIdentityTests(unittest.TestCase):
         self.assertEqual(result["txid"], TX_A)
 
 
+class ResponseIdentityTests(unittest.TestCase):
+    """The indexer's answers are remote data. The shapes, and the identifiers inside them, are
+    checked before anything is made of them: a body that names another block or another proof is
+    refused, and a malformed array entry is ``indexer_bad_response`` - never an AttributeError
+    escaping from a ``.get()`` on a string, and never a foreign body passed off as the one asked for.
+    """
+
+    BLOCK_PATH = "/api/v0/block/%d" % BLOCK_HEIGHT
+    PROOF_PATH = "/api/v0/proof/%d/%s" % (BLOCK_HEIGHT, TX_C)
+    PROOF = {"height": BLOCK_HEIGHT, "blockhash": BLOCK["hash"], "txid": TX_C,
+             "merkleroot": BLOCK["merkleroot"], "merkle": [], "pos": 0}
+
+    def refused(self, payloads, call, expected=BackendError):
+        return refusal_of(lambda: call(backend(answering(payloads))), expected)
+
+    def test_a_block_answer_that_names_another_height_is_refused(self):
+        for reported in (BLOCK_HEIGHT + 1, 0, str(BLOCK_HEIGHT), True, None):
+            with self.subTest(reported=reported):
+                refused = self.refused({self.BLOCK_PATH: dict(BLOCK, height=reported)},
+                                       lambda indexer: indexer.block(BLOCK_HEIGHT))
+                self.assertEqual(refused.reason, "indexer_bad_response", repr(reported))
+
+    def test_a_block_answer_whose_txids_are_not_identifiers_is_refused(self):
+        for txids in ("not-a-list", [TX_A, "zz"], [TX_A, 7], {"a": 1}):
+            with self.subTest(txids=txids):
+                refused = self.refused({self.BLOCK_PATH: dict(BLOCK, txids=txids)},
+                                       lambda indexer: indexer.block(BLOCK_HEIGHT))
+                self.assertEqual(refused.reason, "indexer_bad_response", repr(txids))
+
+    def test_a_block_answer_whose_hash_is_not_an_identifier_is_refused(self):
+        for value in ("zz", 7, "ab" * 2):
+            with self.subTest(value=value):
+                refused = self.refused({self.BLOCK_PATH: dict(BLOCK, hash=value)},
+                                       lambda indexer: indexer.block(BLOCK_HEIGHT))
+                self.assertEqual(refused.reason, "indexer_bad_response", repr(value))
+
+    def test_a_proof_answered_for_another_transaction_or_height_is_refused(self):
+        for change in ({"txid": TX_B}, {"height": BLOCK_HEIGHT + 1}, {"txid": 7}, {"txid": None}):
+            with self.subTest(change=change):
+                refused = self.refused({self.PROOF_PATH: dict(self.PROOF, **change)},
+                                       lambda indexer: indexer.proof(BLOCK_HEIGHT, TX_C))
+                self.assertEqual(refused.reason, "indexer_bad_response", repr(change))
+
+    def test_a_proof_branch_that_is_not_a_list_of_hashes_is_refused(self):
+        for branch in ("abc", [TX_A, "zz"], [7]):
+            with self.subTest(branch=branch):
+                refused = self.refused({self.PROOF_PATH: dict(self.PROOF, merkle=branch)},
+                                       lambda indexer: indexer.proof(BLOCK_HEIGHT, TX_C))
+                self.assertEqual(refused.reason, "indexer_bad_response", repr(branch))
+
+    def test_a_transaction_answer_whose_inputs_or_outputs_are_not_objects_is_refused(self):
+        for vin, vout in ((["junk"], []), ([], ["junk"]), ([7], []), ({"a": 1}, [])):
+            with self.subTest(vin=vin, vout=vout):
+                body = {"txid": TX_A, "height": None, "vin": vin, "vout": vout}
+                refused = self.refused({"/api/v0/tx/%s" % TX_A: body},
+                                       lambda indexer: indexer.transaction(TX_A))
+                self.assertEqual(refused.reason, "indexer_bad_response", (vin, vout))
+
+    def test_an_input_or_output_whose_addresses_are_not_a_list_of_strings_is_refused(self):
+        bodies = (
+            {"txid": TX_A, "height": None,
+             "vin": [{"txid": PREV_TXID, "vout": 0, "addresses": "abc", "value_sats": 5}],
+             "vout": [{"n": 0, "addresses": [ADDRESS], "value_sats": 5, "script_type": "p2pkh"}]},
+            {"txid": TX_A, "height": None, "vin": [],
+             "vout": [{"n": 0, "addresses": [ADDRESS, 7], "value_sats": 5, "script_type": "p2pkh"}]},
+            {"txid": TX_A, "height": None, "vin": [],
+             "vout": [{"n": "0", "addresses": [ADDRESS], "value_sats": 5, "script_type": "p2pkh"}]},
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                refused = self.refused({"/api/v0/tx/%s" % TX_A: body},
+                                       lambda indexer: indexer.transaction(TX_A))
+                self.assertEqual(refused.reason, "indexer_bad_response", body)
+
+    def test_a_history_that_is_not_a_list_of_rows_is_refused(self):
+        for txs in ("abc", [7], [{"txid": TX_A, "height": 6, "value_sats": 5, "direction": "in"}, "junk"]):
+            with self.subTest(txs=txs):
+                payload = {"address": ADDRESS, "balance_sats": 5, "tx_count": 1, "truncated": False, "txs": txs}
+                refused = self.refused({ADDRESS_PATH: payload},
+                                       lambda indexer: indexer.address_info(ADDRESS))
+                self.assertEqual(refused.reason, "indexer_bad_response", repr(txs))
+
+    def test_a_history_row_whose_txid_is_not_an_identifier_is_refused(self):
+        payload = {"address": ADDRESS, "balance_sats": 5, "tx_count": 1, "truncated": False,
+                   "txs": [{"txid": "zz", "height": 6, "value_sats": 5, "direction": "in"}]}
+        refused = self.refused({ADDRESS_PATH: payload}, lambda indexer: indexer.address_info(ADDRESS))
+        self.assertEqual(refused.reason, "indexer_bad_response")
+
+
 class HealthHeightTests(unittest.TestCase):
     """The height in the indexer's health answer is data like any other satoshi value: a plain
     non-negative integer. A bool is an int in Python but not a height, and a negative number is
@@ -501,16 +595,16 @@ class HealthHeightTests(unittest.TestCase):
             refused = refusal_of(lambda: backend(answering(payloads)).received(ADDRESS), BackendError)
             self.assertEqual(refused.reason, "indexer_bad_response", repr(bad))
 
-    def test_a_malformed_health_height_is_not_kept_in_the_tip_cache(self):
-        # status() caches the height its health answer carried: a malformed one must not be
-        # handed back as the tip inside the cache window
+    def test_a_malformed_health_height_is_refused_by_status_and_never_cached(self):
+        # status() used to serve the raw health height and cache it; it is checked before it is
+        # served, so a malformed one is refused and nothing is kept for the cache window
         for bad in (True, -1):
             now = [1000.0]
             indexer = backend(answering({"/health": dict(HEALTH, height=bad), "/api/v0/stats": STATS}),
                               clock=lambda: now[0])
-            indexer.status()
-            refused = refusal_of(indexer._indexed_height, BackendError)
+            refused = refusal_of(indexer.status, BackendError)
             self.assertEqual(refused.reason, "indexer_bad_response", repr(bad))
+            self.assertIsNone(indexer._tip)
 
 
 class HeightTests(unittest.TestCase):
@@ -544,6 +638,111 @@ class HeightTests(unittest.TestCase):
                 backend(fetch).proof(height, txid)
             self.assertEqual(refused.exception.reason in ("invalid_height", "invalid_txid"), True, (height, txid))
             self.assertEqual(seen, [])
+
+
+
+
+class StatusShapeTests(unittest.TestCase):
+    """status() serves the tip, and address_info() a balance: both are checked like every other
+    figure the indexer reports, so a malformed one is refused instead of being passed on."""
+
+    def test_status_refuses_a_health_height_that_is_not_a_height(self):
+        for bad in (True, -1, "100", 1.5):
+            indexer = backend(answering({"/health": dict(HEALTH, height=bad), "/api/v0/stats": STATS}))
+            refused = refusal_of(indexer.status, BackendError)
+            self.assertEqual(refused.reason, "indexer_bad_response", repr(bad))
+
+    def test_an_address_balance_that_is_not_satoshis_is_refused(self):
+        for bad in ("500", True, -1, 1.5):
+            payloads = {ADDRESS_PATH: {"address": ADDRESS, "balance_sats": bad, "tx_count": 0, "txs": []}}
+            refused = refusal_of(lambda: backend(answering(payloads)).address_info(ADDRESS), BackendError)
+            self.assertEqual(refused.reason, "indexer_bad_response", repr(bad))
+
+    def test_a_whole_balance_is_served_unchanged(self):
+        payloads = {ADDRESS_PATH: {"address": ADDRESS, "balance_sats": 1234, "tx_count": 0, "txs": []}}
+        info = value_of(lambda: backend(answering(payloads)).address_info(ADDRESS), "address info")
+        self.assertEqual(info["balance_sats"], 1234)
+
+
+class MerkleRootFieldTests(unittest.TestCase):
+    """A merkle root is a 64-hex identifier in every answer that carries one.
+
+    The module validates every other identifier it hands on (a block hash, a txid, the ids of a
+    ``txids`` list) and states that a malformed remote value is refused. The merkle root is the
+    root a proof is checked against, so it is held to the same rule: a block answer that carries
+    no root, or a root that is not 64 hex characters, is refused with ``indexer_bad_response``
+    rather than passed on (or quietly turned into ``None``) for a caller to trust.
+    """
+
+    BLOCK_PATH = "/api/v0/block/%d" % BLOCK_HEIGHT
+    PROOF_PATH = "/api/v0/proof/%d/%s" % (BLOCK_HEIGHT, TX_C)
+
+    def block(self, **changes):
+        payloads = {self.BLOCK_PATH: dict(BLOCK, **changes)}
+        return backend(answering(payloads)).block(BLOCK_HEIGHT)
+
+    def test_a_well_formed_block_root_is_served_unchanged(self):
+        out = value_of(lambda: self.block(), "the block")
+        self.assertEqual(out["merkleroot"], BLOCK["merkleroot"])
+
+    def test_a_block_answer_with_no_merkle_root_is_refused(self):
+        without_root = {key: value for key, value in BLOCK.items() if key != "merkleroot"}
+        refused = refusal_of(lambda: backend(answering({self.BLOCK_PATH: without_root})).block(BLOCK_HEIGHT),
+                             BackendError)
+        self.assertEqual(refused.reason, "indexer_bad_response")
+        self.assertIn("merkle root", refused.message)
+
+    def test_a_block_answer_whose_merkle_root_is_malformed_is_refused(self):
+        for value in (None, "", "ab" * 2, "zz" * 32, 1234, BLOCK["merkleroot"] + "00", [BLOCK["merkleroot"]]):
+            refused = refusal_of(lambda value=value: self.block(merkleroot=value), BackendError)
+            self.assertEqual(refused.reason, "indexer_bad_response", repr(value))
+            self.assertIn("merkle root", refused.message)
+
+    def test_a_proof_answer_with_no_merkle_root_of_its_own_is_refused(self):
+        # the proof payload's root is only echoed (never the anchor), but it is still an identifier
+        # the answer hands on: a missing or malformed one is refused like any other
+        proof = {"height": BLOCK_HEIGHT, "blockhash": BLOCK["hash"], "txid": TX_C,
+                 "merkle": [], "pos": 0}
+        payloads = {self.BLOCK_PATH: BLOCK, self.PROOF_PATH: proof}
+        refused = refusal_of(lambda: backend(answering(payloads)).proof(BLOCK_HEIGHT, TX_C), BackendError)
+        self.assertEqual(refused.reason, "indexer_bad_response")
+        self.assertIn("merkle root", refused.message)
+
+    def test_a_proof_answer_whose_merkle_root_is_malformed_is_refused(self):
+        for value in (None, "", "ab" * 2, "zz" * 32, 1234):
+            proof = {"height": BLOCK_HEIGHT, "blockhash": BLOCK["hash"], "txid": TX_C, "merkleroot": value,
+                     "merkle": [], "pos": 0}
+            payloads = {self.BLOCK_PATH: BLOCK, self.PROOF_PATH: proof}
+            refused = refusal_of(lambda: backend(answering(payloads)).proof(BLOCK_HEIGHT, TX_C), BackendError)
+            self.assertEqual(refused.reason, "indexer_bad_response", repr(value))
+
+    def test_the_other_scalars_of_a_block_answer_are_checked_when_present(self):
+        # time and difficulty are echoed into the answer; a string or a bool where a number belongs
+        # is malformed remote data, not a number
+        for field, value in (("time", "soon"), ("time", True), ("time", -1),
+                             ("difficulty", "hard"), ("difficulty", True), ("difficulty", -0.5)):
+            refused = refusal_of(lambda field=field, value=value: self.block(**{field: value}), BackendError)
+            self.assertEqual(refused.reason, "indexer_bad_response", (field, value))
+
+    def test_txids_truncated_must_be_a_json_boolean_when_present(self):
+        # bool("false") is True: a string would claim a truncated list that is complete
+        for value in ("false", 0, 1, "no"):
+            refused = refusal_of(lambda value=value: self.block(txids_truncated=value), BackendError)
+            self.assertEqual(refused.reason, "indexer_bad_response", repr(value))
+
+    def test_a_transaction_hex_that_is_not_text_is_refused(self):
+        tx_path = "/api/v0/tx/%s" % TX_A
+        for value in (1234, ["00"], {"hex": "00"}):
+            payloads = {tx_path: {"txid": TX_A, "height": 6, "vin": [], "vout": [], "hex": value}}
+            refused = refusal_of(lambda payloads=payloads: backend(answering(payloads)).transaction(TX_A),
+                                 BackendError)
+            self.assertEqual(refused.reason, "indexer_bad_response", repr(value))
+
+    def test_a_search_answer_names_its_type_and_query_as_text(self):
+        for payload in ({"type": 7, "query": "abc"}, {"type": "block", "query": 7}):
+            refused = refusal_of(lambda payload=payload: backend(answering({"/api/v0/search?q=abc": payload})).search("abc"),
+                                 BackendError)
+            self.assertEqual(refused.reason, "indexer_bad_response", payload)
 
 
 if __name__ == "__main__":

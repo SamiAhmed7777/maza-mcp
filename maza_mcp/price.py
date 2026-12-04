@@ -36,13 +36,18 @@ difference from it in the last bullet:
   every 60 seconds, the dollar rates every 600), not because the other one
   was due. An attempt counts even when it fails, so a dead source is not
   asked again on every call.
-* A STALE QUOTE IS LOOKED AT, NOT CONVERTED AT: a quote older than
-  ``STALE_AFTER_S`` (fifteen minutes) stays on display, with its age and
+* A STALE QUOTE IS LOOKED AT, NOT CONVERTED AT: a quote ``STALE_AFTER_S``
+  (fifteen minutes) old or older stays on display, with its age and
   ``stale`` true, for as long as it is held; nothing is converted with it.
+  The age is compared unrounded, so 899.9 s is fresh and 900 s is not.
   :func:`conversion_refusal` is the one rule - the spend limits and the
   ``convert`` tool each ask it, and refuse while it gives a reason (the
-  operator's decision of 2026-11-30). A limit stated in MAZA coins is not
-  converted at all, so a stale quote does not touch it.
+  operator's decision of 2026-11-30). The refusal explains the other choice
+  as the operator asked ("15 minutes, then refuse but explain the meaning of
+  the other choice"): a fresh quote from ``get_price``, or a dollar limit
+  restated in coins with the two ``MAZA_MCP_MAX_*_MAZA`` switches, which
+  needs no price; there is no pinned price. A limit stated in MAZA coins is
+  not converted at all, so a stale quote does not touch it.
 * ONE DIFFERENCE from the reference: a venue round that answers but holds
   no MAZA pair drops the pairs held before it at once and the call falls
   to CoinMarketCap's own quote; the reference keeps the old pairs until
@@ -222,7 +227,10 @@ def _user_agent():
 
 
 def _result(usd, source, pair, quote_usd, at, now, attempts) -> Dict[str, Any]:
-    age = int(now - at) if at else 0
+    # The age is compared UNROUNDED and at the line itself: a quote 900.9 s old truncated to 900
+    # used to read as fresh, and a quote exactly 900 s old used to be converted at. The displayed
+    # age is the whole seconds below it, for a reader; the decision is the raw age.
+    raw_age = max(0.0, now - at) if at else 0.0
     return {
         "price": {
             "usd": text(usd) if usd is not None else None,
@@ -232,8 +240,8 @@ def _result(usd, source, pair, quote_usd, at, now, attempts) -> Dict[str, Any]:
             "quote": pair.quote if pair else None,
             "quote_usd": text(quote_usd) if quote_usd is not None else None,
             "updated_at": int(at) if at else None,
-            "age_s": age,
-            "stale": age > STALE_AFTER_S,
+            "age_s": int(raw_age),
+            "stale": raw_age >= STALE_AFTER_S,
         },
         "attempts": attempts,
     }
@@ -414,6 +422,25 @@ def quote_for_network(cache: Optional[PriceCache], network: str) -> Dict[str, An
     return cache.snapshot()
 
 
+def _stale_reason(age) -> str:
+    """Why a quote at or past the line is not converted at, and what the other choice is.
+
+    The operator's instruction, verbatim: "15 minutes, then refuse but explain the meaning of the
+    other choice". A refusal that only says "too old" leaves the reader with nothing to do, so this
+    one names both ways forward and how to take each, and says what is NOT one: this server holds no
+    pinned or overridden price, and a stale quote is never converted at. Both gates below return
+    this same sentence, and both callers (the dollar limits and ``convert``) pass it on unchanged.
+    """
+    return ("the price held is %s s old, and only a price younger than %s s is converted at. The "
+            "other choice is a FRESH quote: get_price asks the feeds now (the venue is retried every "
+            "%d s and the dollar rates every %d s, and a round that answers replaces this one), so ask "
+            "again once a fresh quote is held. A dollar limit has a second way round that needs no "
+            "price at all: state it in coins with MAZA_MCP_MAX_SEND_MAZA and MAZA_MCP_MAX_DAILY_MAZA "
+            "(or set_spend_limits with max_send_maza and max_daily_maza). There is no pinned price to "
+            "convert at: this server holds no override, and a stale quote is never converted at."
+            % (age, STALE_AFTER_S, EXCHANGE_TTL_S, CMC_TTL_S))
+
+
 def conversion_refusal(price: Dict[str, Any]) -> Optional[str]:
     """Why a held quote may not be converted at, or ``None`` when it may.
 
@@ -428,12 +455,25 @@ def conversion_refusal(price: Dict[str, Any]) -> Optional[str]:
 
     ``price`` is the ``price`` object of what :meth:`PriceCache.snapshot`
     returned. A quote marked stale gives its reason; so does one that carries
-    no staleness mark at all, which is not read as fresh.
+    no staleness mark at all, which is not read as fresh; and so does one whose
+    own ``age_s`` is at or past the line even when its mark says fresh, so the
+    rule holds for a quote assembled by a caller as well as one from the cache.
     """
     mark = price.get("stale")
-    if mark is False:
-        return None
-    if mark is not True:
-        return "the price held carries no staleness mark, so it is not read as fresh"
-    return "the price held is %s s old, and only a price %s s old or younger is converted at" % (
-        price.get("age_s"), STALE_AFTER_S)
+    if mark is not False:
+        if mark is not True:
+            return "the price held carries no staleness mark, so it is not read as fresh"
+        return _stale_reason(price.get("age_s"))
+    age = price.get("age_s")
+    if not isinstance(age, bool) and isinstance(age, (int, float)) and age >= STALE_AFTER_S:
+        return _stale_reason(age)
+    # A fresh quote can still carry no dollar value: the venue's MAZA/BTC pair with no live BTC/USD
+    # leg is quoted for display only (price.py answers usd=None there). Nothing is converted at it -
+    # a dollar limit built on a missing leg would be a guess - so it is refused with its own reason.
+    usd = price.get("usd")
+    if usd is None:
+        return ("the price held has no dollar value (the quote had no live dollar leg), so nothing is "
+                "converted at it")
+    if str(usd) == "0.00000000":
+        return "the price held is zero, so nothing is converted at it"
+    return None

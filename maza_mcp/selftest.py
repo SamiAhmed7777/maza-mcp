@@ -269,14 +269,52 @@ def check_send_and_ledger():
 
 
 def check_unknown_outcome():
-    config = _config(allow_send=True, max_send_maza="10", max_daily_maza="10")
     backend = _FailingBackend()
+    # a real-money server names its payees: the rule is checked in check_allowlist_required
+    config = _config(allow_send=True, max_send_maza="10", max_daily_maza="10", allow_to=(backend.bob,))
     tools = MazaTools(config, backend=backend)
     key = {"to_address": backend.bob, "amount_maza": "1", "idempotency_key": "order-1000"}
     _expect_error(_call(tools, "send", **key), "unknown_outcome", "node went silent")
     _expect_error(_call(tools, "send", **key), "unknown_outcome", "retry after silence")
     _require(backend.send_calls == 1, "a retry after an unknown outcome must not reach the wallet again")
     _require(tools.policy.spent_today()[0] == 100_000_000, "an unknown outcome is charged to the cap")
+
+
+def check_allowlist_required():
+    """A server that can spend real coins pays only a payee the operator listed.
+
+    The demo chain's money is fake, so a rehearsal is not gated; this check stands in a wallet that
+    says it is real (simulated false) and shows the two halves of the rule: with no list nothing is
+    offered and the backend is never reached, and with a list a payment goes through.
+    """
+    class RealWallet(DemoBackend):
+        simulated = False  # it stands in for a node holding real coins
+        name = "real-wallet"
+
+        def __init__(self, network="main"):
+            super().__init__(network)
+            self.send_calls = 0
+
+        def send(self, to_address, sats, comment_text="", source_addresses=None):
+            self.send_calls += 1
+            return super().send(to_address, sats, comment_text, source_addresses)
+
+    bare = RealWallet()
+    open_tools = MazaTools(_config(allow_send=True, max_send_maza="10", max_daily_maza="10"), backend=bare)
+    _expect_error(_call(open_tools, "send", to_address=bare.bob, amount_maza="1", idempotency_key="list-0001"),
+                  "payee_allowlist_unset", "no payee list on real money")
+    _require(bare.send_calls == 0, "a payment with no payee list must not reach the wallet")
+    preview = _call(open_tools, "preview_send", to_address=bare.bob, amount_maza="1", idempotency_key="list-0002")
+    _require(preview["ok"] and preview["result"]["allowed"] is False
+             and "preview_token" not in preview["result"],
+             "the preview of a payment with no payee list must be blocked and mint no token")
+
+    listed = RealWallet()
+    pinned = MazaTools(_config(allow_send=True, max_send_maza="10", max_daily_maza="10",
+                               allow_to=(listed.bob,)), backend=listed)
+    _expect_ok(_call(pinned, "send", to_address=listed.bob, amount_maza="1", idempotency_key="list-0003"),
+               "a listed payee")
+    _require(listed.send_calls == 1, "a listed payee must be paid")
 
 
 def check_confirm_step():
@@ -527,6 +565,7 @@ CHECKS = [
     ("merkle and fees", check_merkle_and_fees), ("raw transaction decoding", check_rawtx),
     ("read tools", check_read_tools), ("send, caps and ledger", check_send_and_ledger),
     ("unknown outcome", check_unknown_outcome), ("confirm step", check_confirm_step),
+    ("payee list required", check_allowlist_required),
     ("one payment at a time", check_one_payment_at_a_time),
     ("protocol", check_protocol), ("configuration guards", check_config_guards),
     ("dollar limits", check_dollar_limits),

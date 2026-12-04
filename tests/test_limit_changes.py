@@ -24,6 +24,7 @@ what it is told and fetches nothing."""
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -250,9 +251,11 @@ class StoredLimitTests(unittest.TestCase):
                          ("stored", "5.00000000", "20.00000000"))
         self.assertIsInstance(shown["limits_adjusted_at"], int)
 
-    def test_a_file_written_by_the_command_line_is_picked_up_and_entered_in_the_audit_trail(self):
-        # Before: no such path. `maza-mcp limit` writes the file; the running server reads it
-        # before its next check and records that the pair in force changed.
+    def test_a_file_in_the_command_lines_own_format_is_picked_up_and_entered_in_the_audit_trail(self):
+        # This test writes the file with limits.write (the format the command line writes); the
+        # real command line is exercised by RealCommandLineTests below and by
+        # test_limit_cli.RealProcessTests. What is pinned here is the SERVER side: the running
+        # server reads the file before its next check and records that the pair in force changed.
         tools = server(audit=True)
         limits.write(limits_path(tools), "usd", "5", "20", now=1_730_000_777)
         shown = tools.handle("get_status", {})["result"]["limits"]
@@ -264,11 +267,34 @@ class StoredLimitTests(unittest.TestCase):
         tools.handle("get_status", {})  # the same file is not a second change
         self.assertEqual(len([entry for entry in tools.audit.tail(10) if entry["tool"] == "limits_changed"]), 1)
 
-    def test_a_file_written_by_the_command_line_is_read_before_the_next_payment(self):
+    def test_a_file_in_the_command_lines_own_format_is_read_before_the_next_payment(self):
         # No status call in between: the payment itself reads the file first. Measured: the
         # configured pair allows 100 MAZA, the file's pair 2000 MAZA, and 150 MAZA is paid.
         tools = server(audit=True)
         limits.write(limits_path(tools), "usd", "5", "20", now=1_730_000_777)
+        self.assertEqual((tools.policy.max_send_sats, tools.policy.max_daily_sats), (QUARTER, HALF))
+        paid = payment(tools, "150", "pay-0001")
+        self.assertTrue(paid["ok"], paid)
+        self.assertEqual([entry["tool"] for entry in tools.audit.tail(10)], ["limits_changed", "send"])
+
+    def test_the_real_command_line_writes_a_file_the_running_server_picks_up_and_audits(self):
+        # The end-to-end path the two tests above used to claim in their names: a separate
+        # process runs `python -m maza_mcp limit`, and this process's server then pays under the
+        # new pair and records the change in its audit trail.
+        tools = server(audit=True)
+        state = os.path.dirname(limits_path(tools))
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("MAZA_MCP_")}
+        environment.update({"PYTHONPATH": ROOT, "PYTHONDONTWRITEBYTECODE": "1"})
+        completed = subprocess.run(
+            [sys.executable, "-B", "-m", "maza_mcp", "limit", "--state-dir", state,
+             "--send-usd", "5", "--daily-usd", "20"],
+            cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
+        self.assertEqual((completed.returncode, completed.stderr), (0, ""), completed.stdout)
+        self.assertIn("Spend limits changed", completed.stdout)
+        stored, error = limits.read(limits_path(tools))
+        self.assertIsNone(error)
+        self.assertEqual((stored["currency"], stored["max_send"], stored["max_daily"]), ("usd", "5.00000000", "20.00000000"))
+        self.assertEqual(os.stat(limits_path(tools)).st_mode & 0o777, 0o600)
         self.assertEqual((tools.policy.max_send_sats, tools.policy.max_daily_sats), (QUARTER, HALF))
         paid = payment(tools, "150", "pay-0001")
         self.assertTrue(paid["ok"], paid)

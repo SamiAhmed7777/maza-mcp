@@ -27,3 +27,10 @@ Exercise a trainee agent on:
 Then promote the same agent to `MAZA_MCP_MODE=rpc`: the tool names,
 arguments, guards and envelope are the same (demo mode has one extra tool,
 `demo_mine`, to grow its toy chain) — only the money is real.
+
+One guard is stricter on real money: a server with `MAZA_MCP_ALLOW_SEND=1`
+on a real chain must name its payees in `MAZA_MCP_ALLOW_TO`, or every `send`
+is refused `payee_allowlist_unset` before anything is built or signed. The
+demo chain above is not gated, because its coins are fake and every result
+says `simulated: true`. When the rehearsal is over, write the list the
+agent may pay (see `examples/agent-host.cashier.json`) and restart.

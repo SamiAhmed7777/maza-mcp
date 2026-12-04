@@ -555,5 +555,29 @@ class BaseBackendTests(unittest.TestCase):
         self.assertIn("through the indexer backend", exc.message)
 
 
+
+
+class CompositeNetworkTests(unittest.TestCase):
+    def test_two_backends_on_different_networks_are_refused_not_merged(self):
+        node = _mazad()
+        node.network = "main"
+        indexer = IndexerBackend("https://indexer.example", timeout=5.0, network="test",
+                                 fetch=_fake_indexer_fetch(_indexer_payloads()))
+        with self.assertRaises(BackendError) as refused:
+            Composite(node, indexer)
+        self.assertEqual(refused.exception.reason, "network_mismatch")
+
+    def test_a_transaction_lookup_passes_the_callers_resolve_inputs_on(self):
+        class Indexer:
+            name = "indexer"
+            network = "main"
+            def capabilities(self):
+                return set()
+            def transaction(self, txid, resolve_inputs=True):
+                return {"txid": txid, "resolve_inputs": resolve_inputs}
+        both = Composite(_mazad(), Indexer())
+        self.assertFalse(both.transaction("ab" * 32, resolve_inputs=False)["resolve_inputs"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

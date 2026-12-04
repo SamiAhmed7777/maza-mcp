@@ -14,6 +14,7 @@ Where the expected answers come from:
 """
 
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -73,7 +74,7 @@ class WalletReadTests(unittest.TestCase):
         self.assertEqual([row["txid"][:2] for row in result], ["aa", "dd"])
         self.assertIsNone(result[1]["label"])
 
-    def test_skip_applies_inside_one_addresss_rows_where_the_node_cannot_apply_it(self):
+    def test_skip_applies_inside_one_address_rows_where_the_node_cannot_apply_it(self):
         # The node pages the wallet's rows as a whole. With an address filter the client reads the
         # newest 1000 rows, so it skips inside that address's own: a page is not page one again.
         history = [{"txid": digit * 32, "address": FROM, "category": "receive", "amount": 0.125}
@@ -310,3 +311,21 @@ class DiagnosticsFeeTests(unittest.TestCase):
         node = Node(**diagnostics_script(estimatesmartfee={"feerate": 0.001, "blocks": 6}))
         # 0.00100000 MAZA per kB is 100000 satoshis per kB.
         self.assertEqual(backend(node).diagnostics()["fee_estimate"], {"sat_per_kb": 100000, "target_blocks": 6})
+
+
+class BackupTests(unittest.TestCase):
+    """backup() writes the node's own wallet backup to the named file and reports its size."""
+
+    def test_a_backup_is_requested_by_its_bare_filename(self):
+        node = Node(**script(backupwallet=lambda *params: None))
+        out = backend(node).backup("wallet.bak")
+        self.assertEqual(node.calls_to("backupwallet"), [("wallet.bak",)])
+        self.assertEqual(out["filename"], "wallet.bak")
+        self.assertIn("node host", out["note"])
+
+    def test_a_backup_name_with_a_path_is_refused_before_the_node_is_asked(self):
+        node = Node(**script(backupwallet=lambda *params: None))
+        refused = error_of(lambda: backend(node).backup("../../etc/wallet.bak"))
+        self.assertEqual(refused.reason, "invalid_filename")
+        self.assertEqual(node.calls_to("backupwallet"), [])
+

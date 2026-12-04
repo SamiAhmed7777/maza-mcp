@@ -34,9 +34,16 @@ loudly (a typo in a limit must never silently mean "unlimited").
                            back to the first input's address); it is checked
                            like the other two addresses, for validity and for
                            network
-    MAZA_MCP_ALLOW_TO      comma-separated addresses `send` may pay (optional
-                           payee pin; binds `send` only - `broadcast_tx` does
-                           not consult it)
+    MAZA_MCP_ALLOW_TO      comma-separated addresses the server may pay. REQUIRED
+                           while MAZA_MCP_ALLOW_SEND=1 on a real chain: with no
+                           list there is no default payee, so every payment is
+                           refused `payee_allowlist_unset` before a preview
+                           token, a build, a signature or a relay (the simulated
+                           chain is not gated: its money is fake). Binds `send`
+                           and `broadcast_tx`: a relay's every output, change
+                           included, must name a listed address, and with no
+                           list nothing is relayed (`broadcast_payee_not_allowed`
+                           when one output is off the list)
     MAZA_MCP_CONFIRM_SEND  1 = `send` needs the preview_token that
                            preview_send returns for the SAME payment (valid
                            10 minutes, single use). Those ten minutes are
@@ -141,10 +148,10 @@ class Config:
     max_daily_usd: str = ""
     spend_from: Tuple[str, ...] = ()
     change_address: str = ""
-    # The only addresses `send` may pay. Empty = any valid address on this network.
-    # The caps bound HOW MUCH leaves the wallet; this bounds WHERE it can go.
-    # `broadcast_tx` does not consult this list: it relays a transaction that was
-    # signed elsewhere, under its own switch (MAZA_MCP_ALLOW_BROADCAST).
+    # The only addresses value may leave towards: `send`'s payee, and every output of a
+    # transaction relayed by `broadcast_tx` (change included). Empty = no permitted payee on
+    # a real-money server (both tools refuse); the simulated chain is not gated. The caps
+    # bound HOW MUCH leaves the wallet; this bounds WHERE it can go.
     allow_to: Tuple[str, ...] = ()
     state_dir: str = DEFAULT_STATE_DIR
     price_enabled: bool = True

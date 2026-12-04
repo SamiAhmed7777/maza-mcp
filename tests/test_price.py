@@ -179,3 +179,73 @@ class FetchAdapterTests(unittest.TestCase):
         self.assertEqual(seen, {"url": "https://example.invalid/x", "timeout": 2.5, "opener": None,
                                 "headers": {"A": "b", "User-Agent": maza_mcp.USER_AGENT
                                             + " (price display; github.com/SamiAhmed7777/maza-mcp)"}})
+
+
+class NoDollarLegTests(unittest.TestCase):
+    """A fresh quote with no dollar value is not convertible: a MAZA/BTC pair whose BTC/USD leg
+    is missing is held for display only, and a dollar limit must refuse rather than guess."""
+
+    def test_a_fresh_quote_with_no_dollar_value_is_refused(self):
+        for quote in ({"usd": None, "stale": False, "age_s": 0},
+                      {"usd": "0.00000000", "stale": False, "age_s": 0}):
+            reason = price.conversion_refusal(quote)
+            self.assertIsInstance(reason, str, quote)
+            self.assertTrue(reason, quote)
+
+    def test_a_fresh_quote_with_a_dollar_value_is_convertible(self):
+        self.assertIsNone(price.conversion_refusal({"usd": "0.00012345", "stale": False, "age_s": 0}))
+
+
+class StaleBoundaryTests(unittest.TestCase):
+    """The one rule the spend limits and convert() both ask: 899 s is converted at, 900 s is not.
+
+    The age is checked here as well as in the staleness mark, so a quote that reaches this rule
+    marked fresh cannot be converted past the line.
+    """
+
+    def test_a_quote_899_seconds_old_is_converted_at(self):
+        self.assertIsNone(price.conversion_refusal({"usd": "0.00012345", "stale": False, "age_s": 899}))
+
+    def test_a_quote_900_seconds_old_is_refused_even_when_it_is_marked_fresh(self):
+        for age in (900, 900.9, 3600):
+            with self.subTest(age=age):
+                reason = price.conversion_refusal({"usd": "0.00012345", "stale": False, "age_s": age})
+                self.assertIsInstance(reason, str, "age %r was converted at" % (age,))
+                self.assertIn("900", reason)
+
+
+class StaleRefusalExplainsTheOtherChoiceTests(unittest.TestCase):
+    """The operator's instruction, verbatim: "15 minutes, then refuse but explain the meaning of
+    the other choice".
+
+    A refusal that only says "too old" leaves the reader with nothing to do. The message names both
+    ways forward and how to take each: a fresh quote (get_price fetches one, and the feeds are
+    retried on their own intervals), and a dollar limit restated in coins with the exact switches,
+    which needs no price at all. It also says what is NOT a way forward: there is no pinned or
+    overridden price a stale quote could be converted at.
+    """
+
+    def _stale(self, age=901):
+        return price.conversion_refusal({"usd": "0.00012345", "stale": True, "age_s": age})
+
+    def test_the_refusal_names_a_fresh_quote_and_how_to_get_one(self):
+        reason = self._stale()
+        self.assertIn("901 s old", reason)
+        self.assertIn("900", reason)
+        self.assertIn("get_price", reason)
+        self.assertIn("fresh", reason)
+
+    def test_the_refusal_names_the_coin_switches_that_need_no_price(self):
+        reason = self._stale()
+        self.assertIn("MAZA_MCP_MAX_SEND_MAZA", reason)
+        self.assertIn("MAZA_MCP_MAX_DAILY_MAZA", reason)
+
+    def test_the_refusal_says_a_pinned_price_is_not_a_way_round_it(self):
+        reason = self._stale()
+        self.assertIn("pinned", reason)
+
+    def test_the_age_check_carries_the_same_alternatives_as_the_stale_mark(self):
+        # the second gate: a quote marked fresh whose own age is past the line
+        reason = price.conversion_refusal({"usd": "0.00012345", "stale": False, "age_s": 1200})
+        self.assertEqual(reason, self._stale(1200))
+

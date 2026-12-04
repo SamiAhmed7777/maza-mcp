@@ -36,8 +36,21 @@ malformed remote data and is refused with ``indexer_bad_response``. The height i
 the health answer is checked the same way (a bool is not a height and neither is a
 negative number), and a transaction answer whose own ``txid`` is not the one asked
 for is refused rather than relabelled with the requested id.
+
+The same rule covers the SHAPES and the identifiers of every answer: a block whose
+body names another height, a proof for another block or transaction, a ``txids``
+list holding something that is not a 64-hex id, a ``vin``/``vout``/history entry
+that is not an object, or an ``addresses`` field that is not a list of strings is
+refused with ``indexer_bad_response`` - never handed on, and never an AttributeError
+escaping from a ``.get()`` on a string. The merkle root is an identifier too: a
+block answer that carries no root, or one that is not 64 hex characters, is
+refused rather than passed on, and so is a proof payload whose own root claim is
+missing or malformed. Scalars a response echoes (a time, a difficulty, a count, a
+boolean flag, a hex string, a search type) are checked for the shape they claim
+when they are present.
 """
 
+import math
 import re
 import time
 from typing import Dict
@@ -104,6 +117,90 @@ def _reported_height(height):
     return height
 
 
+def _identifier(value, field, allow_none=True):
+    """A 64-hex identifier (a txid or a block hash) as the indexer reported it, or a refusal."""
+    if value is None and allow_none:
+        return None
+    if not isinstance(value, str) or not _HEX64.fullmatch(value):
+        raise BackendError("indexer_bad_response", "%s is not a 64-hex identifier (%r)." % (field, value))
+    return value
+
+
+def _identifiers(value, field):
+    """A list of 64-hex identifiers (an empty list is fine), or a refusal."""
+    if not isinstance(value, list):
+        raise BackendError("indexer_bad_response", "%s is not a list of transaction ids." % field)
+    for item in value:
+        if not isinstance(item, str) or not _HEX64.fullmatch(item):
+            raise BackendError("indexer_bad_response",
+                               "%s holds %r, which is not a transaction id." % (field, item))
+    return list(value)
+
+
+def _objects(value, field):
+    """The entries of a remote array: every one an object. None is an empty array; a string, a
+    number or an object where an array belongs is malformed remote data, refused here rather than
+    escaping later as an AttributeError from a ``.get()`` on a string."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise BackendError("indexer_bad_response", "%s is not a list." % field)
+    for index, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise BackendError("indexer_bad_response", "%s entry %d is not an object (%s)."
+                               % (field, index, type(item).__name__))
+    return value
+
+
+def _addresses(value, field):
+    """The addresses of a remote entry: a list of strings. None is an empty list."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise BackendError("indexer_bad_response", "%s is not a list of address strings." % field)
+    return list(value)
+
+
+def _whole(value, field):
+    """A whole non-negative number a remote entry reports (a height, an index, a count), or None.
+    Never a bool, never a float, never a string."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise BackendError("indexer_bad_response",
+                           "%s is not a whole non-negative number (%r)." % (field, value))
+    return value
+
+
+def _text(value, field):
+    """Text a remote entry reports, or None. A number where text belongs is malformed data."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise BackendError("indexer_bad_response", "%s is not text (%r)." % (field, value))
+    return value
+
+
+def _number(value, field):
+    """A finite non-negative number (an int or a float, never a bool) a remote entry reports, or None."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise BackendError("indexer_bad_response",
+                           "%s is not a whole or fractional non-negative number (%r)." % (field, value))
+    return value
+
+
+def _flag(value, field):
+    """A JSON boolean a remote entry reports, or None. A string or a number is not a boolean:
+    ``bool("false")`` is True, so a truthiness test would read a string as a claim."""
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise BackendError("indexer_bad_response", "%s is not a JSON boolean (%r)." % (field, value))
+    return value
+
+
 class IndexerBackend(Backend):
     name = "indexer"
 
@@ -155,15 +252,17 @@ class IndexerBackend(Backend):
     # -- public surface ---------------------------------------------------
     def status(self):
         health = self._get("/health")
+        height = _reported_height(health.get("height"))
         out = {
-            "chain": health.get("chain"),
+            "chain": _text(health.get("chain"), "the health answer's chain"),
             "simulated": False,
-            "height": health.get("height"),
-            "headers": health.get("height"),
+            "height": height,
+            "headers": height,
             "tip_hash": None,
-            "ok": health.get("ok"),
-            "indexed_transactions": health.get("txs_indexed"),
-            "crawler_progress_age_s": health.get("crawler_progress_age_s"),
+            "ok": _flag(health.get("ok"), "the health answer's ok"),
+            "indexed_transactions": _whole(health.get("txs_indexed"), "the health answer's txs_indexed"),
+            "crawler_progress_age_s": _number(health.get("crawler_progress_age_s"),
+                                              "the health answer's crawler_progress_age_s"),
             "ibd": None,
             "progress": None,
             "warnings": [],
@@ -171,20 +270,22 @@ class IndexerBackend(Backend):
         }
         try:
             stats = self._get("/api/v0/stats")
-            out["addresses_indexed"] = stats.get("address_count")
-            out["indexed_transactions"] = stats.get("total_txs", out["indexed_transactions"])
+            out["addresses_indexed"] = _whole(stats.get("address_count"), "the stats answer's address_count")
+            total = _whole(stats.get("total_txs"), "the stats answer's total_txs")
+            if total is not None:
+                out["indexed_transactions"] = total
         except BackendError:
             pass
-        if health.get("ok") is False:
+        if out["ok"] is False:
             out["warnings"].append("The indexer reports it is not healthy.")
-        age = health.get("crawler_progress_age_s")
+        age = out["crawler_progress_age_s"]
         if isinstance(age, (int, float)) and age > 300:
             out["warnings"].append("The indexer crawler has not made progress for %d seconds." % int(age))
         if out["chain"] and out["chain"] != self.network:
             out["warnings"].append("The indexer serves the %s chain; this server is configured for %s."
                                    % (out["chain"], self.network))
         if self._tip is not None:
-            self._tip = (health.get("height"), self._clock())
+            self._tip = (height, self._clock())
         return out
 
     def _tip_text(self):
@@ -210,10 +311,25 @@ class IndexerBackend(Backend):
         except NotFound:
             raise NotFound("No block at height %d is indexed (the indexer is %s)."
                            % (height, self._tip_text())) from None
+        # The answer must describe the block that was asked for. A body that names another height
+        # would be returned with this block's confirmations attached to it.
+        reported_height = _whole(data.get("height"), "the block's height")
+        if reported_height != height:
+            raise BackendError(
+                "indexer_bad_response",
+                "The indexer answered block %r where block %d was asked for: the answer is not the "
+                "block requested." % (data.get("height"), height))
         out = {
-            "hash": data.get("hash"), "height": data.get("height"), "time": data.get("time"), "mediantime": None,
-            "difficulty": data.get("difficulty"), "ntx": data.get("ntx"), "txids": list(data.get("txids") or []),
-            "txids_truncated": bool(data.get("txids_truncated")), "merkleroot": data.get("merkleroot"),
+            "hash": _identifier(data.get("hash"), "the block's hash"), "height": reported_height,
+            "time": _whole(data.get("time"), "the block's time"),
+            "mediantime": None,
+            "difficulty": _number(data.get("difficulty"), "the block's difficulty"),
+            "ntx": _whole(data.get("ntx"), "the block's ntx"),
+            "txids": _identifiers(data.get("txids"), "the block's txids"),
+            "txids_truncated": bool(_flag(data.get("txids_truncated"), "the block's txids_truncated")),
+            # a missing root is not "no root known": the answer claims to describe a block, and a
+            # caller checking a proof against this block needs the root, so it is required
+            "merkleroot": _identifier(data.get("merkleroot"), "the block's merkle root", allow_none=False),
             "previousblockhash": None, "nextblockhash": None, "confirmations": None, "size": None,
             "powtype": None, "source": "indexer",
         }
@@ -240,15 +356,17 @@ class IndexerBackend(Backend):
         vin = []
         input_total = 0
         resolved = True
-        for item in data.get("vin") or []:
+        for item in _objects(data.get("vin"), "vin"):
             if item.get("coinbase"):
                 vin.append({"txid": None, "vout": None, "coinbase": True, "value_sats": None, "addresses": []})
                 resolved = False
             else:
                 # checked before it is added: a string would raise TypeError, a bool would count as 1
                 value = _sats(item.get("value_sats"), "input %s value_sats" % (item.get("vout"),))
-                vin.append({"txid": item.get("txid"), "vout": item.get("vout"), "coinbase": False,
-                            "value_sats": value, "addresses": list(item.get("addresses") or [])})
+                vin.append({"txid": _identifier(item.get("txid"), "an input's txid"),
+                            "vout": _whole(item.get("vout"), "an input's vout"), "coinbase": False,
+                            "value_sats": value,
+                            "addresses": _addresses(item.get("addresses"), "an input's addresses")})
                 if value is None:
                     resolved = False
                 else:
@@ -256,25 +374,29 @@ class IndexerBackend(Backend):
         vout = []
         output_total = 0
         outputs_known = True
-        for entry in data.get("vout") or []:
-            value = _sats(entry.get("value_sats"), "output %s value_sats" % (entry.get("n"),))
+        for entry in _objects(data.get("vout"), "vout"):
+            n = _whole(entry.get("n"), "an output's n")
+            value = _sats(entry.get("value_sats"), "output %s value_sats" % (n,))
             if value is None:
                 outputs_known = False
             else:
                 output_total += value
-            vout.append({"n": entry.get("n"), "value_sats": value, "script_type": entry.get("script_type"),
-                         "addresses": list(entry.get("addresses") or [])})
-        height = data.get("height")
+            vout.append({"n": n, "value_sats": value,
+                         "script_type": _text(entry.get("script_type"), "an output's script_type"),
+                         "addresses": _addresses(entry.get("addresses"), "an output's addresses")})
+        height = _whole(data.get("height"), "the transaction's height")
         out = {
-            "txid": txid, "height": height, "confirmations": data.get("confirmations"),
-            "blockhash": data.get("blockhash"), "blocktime": None, "time": None, "size": data.get("size"),
+            "txid": txid, "height": height,
+            "confirmations": _whole(data.get("confirmations"), "the transaction's confirmations"),
+            "blockhash": _identifier(data.get("blockhash"), "the transaction's block hash"),
+            "blocktime": None, "time": None, "size": _whole(data.get("size"), "the transaction's size"),
             "vsize": None, "locktime": None, "version": None, "vin": vin, "vout": vout,
             # No false zero: each total is unknown while any of its own values is, the fee
             # only while both totals are known (a coinbase input leaves the outputs known).
             "input_total_sats": input_total if resolved else None,
             "output_total_sats": output_total if outputs_known else None,
             "fee_sats": (input_total - output_total) if resolved and outputs_known else None,
-            "hex": data.get("hex"), "source": "indexer",
+            "hex": _text(data.get("hex"), "the transaction's hex"), "source": "indexer",
         }
         if isinstance(height, int):
             try:
@@ -292,17 +414,21 @@ class IndexerBackend(Backend):
             data = {"address": address, "balance_sats": 0, "tx_count": 0, "truncated": False, "txs": []}
         report = inspect(address)
         rows = []
-        for row in (data.get("txs") or [])[:limit]:
-            rows.append({"txid": row.get("txid"), "height": row.get("height"), "time": row.get("time"),
+        for row in _objects(data.get("txs"), "the address history")[:limit]:
+            rows.append({"txid": _identifier(row.get("txid"), "a history row's txid"),
+                         "height": _whole(row.get("height"), "a history row's height"),
+                         "time": _whole(row.get("time"), "a history row's time"),
                          "value_sats": _sats(row.get("value_sats"), "history row value_sats"),
-                         "direction": row.get("direction"),
+                         "direction": _text(row.get("direction"), "a history row's direction"),
                          "confirmations": None})
+        truncated = _flag(data.get("truncated"), "the address answer's truncated")
         return {
             "address": address, "network": report["network"], "kind": report["kind"],
             "in_wallet": None,  # the indexer knows nothing about any wallet
-            "balance_sats": data.get("balance_sats"), "unconfirmed_balance_sats": None,
+            "balance_sats": _sats(data.get("balance_sats"), "balance_sats"), "unconfirmed_balance_sats": None,
             "total_received_sats": None,
-            "tx_count": data.get("tx_count"), "truncated": bool(data.get("truncated")) or len(data.get("txs") or []) > limit,
+            "tx_count": _whole(data.get("tx_count"), "tx_count"),
+            "truncated": bool(truncated) or len(data.get("txs") or []) > limit,
             "txs": rows, "indexed_height": None, "source": "indexer",
             "note": "Confirmed chain data only: the indexer does not see the mempool.",
         }
@@ -331,7 +457,8 @@ class IndexerBackend(Backend):
         if len(query) > 120:
             raise BackendError("invalid_query", "The query is too long (120 characters at most).")
         data = self._get("/api/v0/search?q=%s" % quote(query, safe=""))
-        return {"type": data.get("type"), "query": data.get("query", query), "source": "indexer"}
+        return {"type": _text(data.get("type"), "the search answer's type"),
+                "query": _text(data.get("query"), "the search answer's query") or query, "source": "indexer"}
 
     def proof(self, height, txid):
         """The branch, plus how far it can honestly be checked from here.
@@ -350,20 +477,46 @@ class IndexerBackend(Backend):
         txid = _txid_segment(txid)
         data = self._get("/api/v0/proof/%d/%s" % (height, txid),
                          not_found="The indexer has no proof for this transaction in block %d." % height)
-        branch = list(data.get("merkle") or [])
-        pos = data.get("pos")
+        # The proof must be for the block and the transaction that were asked for, and its branch
+        # must be a list of hashes: a proof for another transaction, climbed against this block's
+        # root, would report a consistency that says nothing about the transaction requested.
+        reported_height = _whole(data.get("height"), "the proof's height")
+        if reported_height != height:
+            raise BackendError(
+                "indexer_bad_response",
+                "The indexer answered a proof for block %r where block %d was asked for: the answer is "
+                "not the proof requested." % (data.get("height"), height))
+        reported_txid = data.get("txid")
+        if not isinstance(reported_txid, str) or reported_txid.lower() != txid:
+            raise BackendError(
+                "indexer_bad_response",
+                "The indexer answered a proof for transaction %r where %s was asked for: the answer is "
+                "not the proof requested." % (reported_txid, txid))
+        branch = _identifiers(data.get("merkle"), "the proof's branch")
+        pos = _whole(data.get("pos"), "the proof's position")
         out = {
-            "height": height, "blockhash": data.get("blockhash"), "txid": txid,
-            # the root the proof payload claims, echoed as what it is: a claim, not the block's root
-            "proof_merkleroot": data.get("merkleroot"), "merkleroot": None,
+            "height": reported_height,
+            "blockhash": _identifier(data.get("blockhash"), "the proof's block hash"),
+            "txid": txid,
+            # the root the proof payload claims, echoed as what it is: a claim, not the block's root.
+            # It is still an identifier, so a missing or malformed one is refused like any other.
+            "proof_merkleroot": _identifier(data.get("merkleroot"), "the proof's merkle root",
+                                            allow_none=False),
+            "merkleroot": None,
             "merkle": branch, "pos": pos,
             "verified": None, "indexer_internal_consistency": None, "root_source": "indexer",
             "source": "indexer",
         }
         try:
-            block_root = self._cached_block(height).get("merkleroot")
-        except BackendError:
+            block = self._cached_block(height)
+        except BackendError as exc:
+            # A malformed block answer is not "the block could not be read": the indexer did answer,
+            # and its answer cannot anchor anything. Refusing it is the honest report; only a block
+            # that could not be fetched at all leaves the proof unanchored.
+            if exc.reason == "indexer_bad_response":
+                raise
             return out  # could not fetch the block to check against: nothing is anchored
+        block_root = block.get("merkleroot")
         if not merkle.is_hex64(block_root):
             raise BackendError("indexer_bad_response",
                                "The indexer's block %d answer carries no usable merkle root, so the proof "

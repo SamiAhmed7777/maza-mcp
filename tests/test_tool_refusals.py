@@ -250,8 +250,14 @@ class AnswerTextTests(unittest.TestCase):
         self.assertEqual(refused["ok"], False, refused)
         self.assertEqual(refused["error"]["code"], "price_unavailable")
         self.assertEqual(refused["error"]["message"],
-                         "No conversion is made: the price held is 901 s old, and only a price 900 s old or "
-                         "younger is converted at. Never guess a rate; get_price shows the price with its age.")
+                         "No conversion is made: the price held is 901 s old, and only a price younger than "
+                         "900 s is converted at. The other choice is a FRESH quote: get_price asks the feeds now "
+                         "(the venue is retried every 60 s and the dollar rates every 600 s, and a round that "
+                         "answers replaces this one), so ask again once a fresh quote is held. A dollar limit has "
+                         "a second way round that needs no price at all: state it in coins with "
+                         "MAZA_MCP_MAX_SEND_MAZA and MAZA_MCP_MAX_DAILY_MAZA (or set_spend_limits with "
+                         "max_send_maza and max_daily_maza). There is no pinned price to convert at: this server "
+                         "holds no override, and a stale quote is never converted at. Never guess a rate.")
     def test_a_proof_that_does_not_climb_says_so_and_one_that_could_not_be_checked_says_that(self):
         tools = make_tools()
         args = {"height": 2, "txid": "ab" * 32}

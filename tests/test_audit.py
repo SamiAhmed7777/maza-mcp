@@ -23,6 +23,7 @@ from unittest import mock
 from maza_mcp.audit import HASHED_KEYS, REDACTED_KEYS, AuditLog, redact_arguments
 from maza_mcp.config import Config
 from maza_mcp.tools import MazaTools
+from maza_mcp import addresses
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -95,6 +96,26 @@ class LineTests(unittest.TestCase):
         AuditLog(path=path).record("get_status", {}, True)
         AuditLog(path=path).record("get_status", {}, True)
         self.assertEqual(len(_lines(path)), 2)
+
+
+class RelayLineTests(unittest.TestCase):
+    """A relayed transaction is value leaving, so its line names what a payment's line names.
+
+    The trail's contract says a send's line carries the txid, the amount in satoshis and the
+    destination. `broadcast_tx` is the other way value leaves, and its line carried only the txid:
+    an audit trail that cannot say how much a relay moved or where to is not the same trail.
+    """
+
+    def test_a_relay_line_names_the_transaction_the_amount_and_the_destination(self):
+        from tool_harness import Relay, raw_tx, rpc_server
+        payee = addresses.demo_address("raw", "main")
+        tools = rpc_server(tempfile.mkdtemp(prefix="maza-mcp-audit-relay-"), Relay(), allow_broadcast=True,
+                           max_send_maza="10", max_daily_maza="10", allow_to=(payee,))
+        out = tools.handle("broadcast_tx", {"raw_tx_hex": raw_tx(100_000_000), "idempotency_key": "relay-line-0001"})
+        self.assertTrue(out["ok"], out)
+        line = tools.audit.records[-1]
+        self.assertEqual((line.get("tool"), line.get("txid"), line.get("amount_sats"), line.get("to")),
+                         ("broadcast_tx", "f" * 64, 100_000_000, payee))
 
 
 class FileTests(unittest.TestCase):
@@ -401,6 +422,33 @@ class NestedRedactionTests(unittest.TestCase):
         self.assertIn("<redacted:", written)
         line, = _lines(path)
         self.assertEqual(line["tool"], "send")
+
+
+
+
+class SensitiveValueTests(unittest.TestCase):
+    """Every value under a redacted or hashed key is replaced or type-recorded: a bytes object or
+    a custom object under note/comment/raw_tx_hex must not reach the written line."""
+
+    def test_a_bytes_value_under_a_free_text_key_is_not_written(self):
+        out = redact_arguments({"note": b"a secret note", "comment": b"another"})
+        self.assertNotIn("secret", repr(out))
+        self.assertEqual(out["note"], {"<not json>": "bytes"})
+        self.assertEqual(out["comment"], {"<not json>": "bytes"})
+
+    def test_a_bytes_value_under_the_raw_transaction_key_is_not_written(self):
+        out = redact_arguments({"raw_tx_hex": b"\xde\xad\xbe\xef"})
+        self.assertNotIn("deadbeef", repr(out))
+        self.assertEqual(out["raw_tx_hex"], {"<not json>": "bytes"})
+
+    def test_a_custom_object_under_a_sensitive_key_is_type_recorded(self):
+        class Wallet:
+            def __str__(self):
+                return "private key material"
+        out = redact_arguments({"note": Wallet(), "raw_tx_hex": Wallet()})
+        self.assertNotIn("private key", json.dumps(out, default=str))
+        self.assertEqual(out["note"], {"<not json>": "Wallet"})
+        self.assertEqual(out["raw_tx_hex"], {"<not json>": "Wallet"})
 
 
 if __name__ == "__main__":

@@ -41,7 +41,7 @@ a revived chain, not a greenfield product. That history drives three choices:
 | jsonrpc | `jsonrpc.py` | mazad JSON-RPC 2.0 client; `Amount` type — money must be an integer-satoshi carrier on the wire |
 | config | `config.py` | env parsing, validation, fail-fast on contradictory config (a cap that is set is checked whatever the switches say) |
 | audit | `audit.py` | JSONL per call while on (the default; `MAZA_MCP_AUDIT=0` turns it off), `REDACTED_KEYS`/`HASHED_KEYS`, `0700`/`0600` |
-| policy | `policy.py` | two-phase RESERVE→SETTLE spend policy, caps ledger (UTC day), idempotency; the ledger is published whole or not at all - the new body flushed to the disk before the rename, and the state directory flushed after it, a directory flush that fails refused as a write that failed |
+| policy | `policy.py` | two-phase RESERVE→SETTLE spend policy, caps ledger (UTC day), idempotency; the ledger is replaced whole or not at all - a temporary file in the same directory, fsynced before the rename, and the state directory fsynced after it. That orders the write; it does not promise survival of a power cut on every filesystem, and a flush that fails is refused as a write that failed |
 | limits | `limits.py` | the spend limits as stated (dollars or coins): the amount grammar, the conversion at the price held now (rounded down to a satoshi; a limit the floor takes to zero is refused `amount_below_one_satoshi`), the value of coins rounded up, the stored pair (`limits.json`, owner-only) and the rules for trusting that file |
 | schema | `schema.py` | JSON Schema fragments for tool inputs/outputs |
 | fees | `fees.py` | estimatesmartfee + fallback 10000 sat/kB, floor/cap logic |
@@ -55,11 +55,19 @@ a revived chain, not a greenfield product. That history drives three choices:
 
 **Why no SDK at the server layer?** The official `mcp` SDK would make the
 server easier to write and harder to audit — the protocol over stdio is
-NDJSON JSON-RPC 2.0, ~200 lines spoken by hand. The client side *does* use the
-SDK: `tests/test_e2e_sdk_client.py` drives this server with the real
-`mcp` Python client (a test-only dependency: the test skips itself where that
-package is absent), so compatibility with actual hosts is tested, not
-assumed. Zero runtime dependencies remains true.
+NDJSON JSON-RPC 2.0, ~200 lines spoken by hand. The client side uses the SDK
+when it is importable: `tests/test_e2e_sdk_client.py` drives this server with
+the real `mcp` Python client, so compatibility with actual hosts is tested,
+not assumed, and falls back to the documented wire client where the package is
+absent (nothing is skipped for it). `examples/sdk_client.py` is the same story
+for a bespoke agent: the official SDK when importable, otherwise the
+documented newline-delimited JSON-RPC 2.0 on stdio written out with the
+standard library — the same messages the SDK sends — and it exits 0 either
+way. `MAZA_MCP_EXAMPLE_FORCE_STDLIB=1` forces the no-SDK path. The example
+needs no third-party package (Python 3.10 and nothing else); a pre-publish
+record reading `SDK310_EXIT=1` is only the 3.10-floor-without-SDK case and is
+not a must-pass step (the step is informational and does not gate the
+release). Zero runtime dependencies remains true.
 
 ## 2. Backend contract
 
@@ -172,20 +180,29 @@ Decisions worth defending:
   (the default; `MAZA_MCP_AUDIT=0` turns it off). So a limit guards
   against a wrong amount; it is not a wall against a fooled agent. An
   attacker who owns the machine already has the wallet.
-- **The payee pin binds `send` only.** `MAZA_MCP_ALLOW_TO` lists the addresses
-  `send` may pay; anything else is refused with `payee_not_allowed` before a
-  preview token exists — with `MAZA_MCP_CONFIRM_SEND=1`; with it off, before
-  the send is attempted. The list is read from the environment at start-up and
+- **The payee list is required to spend real coins, and it holds both ways value leaves.** `MAZA_MCP_ALLOW_TO`
+  lists the addresses the server may pay. With `MAZA_MCP_ALLOW_SEND=1` on a real chain and no list the
+  server starts and refuses every payment with `payee_allowlist_unset`, before the preview token,
+  the ledger or the backend is reached: there is no default payee, because "pay anywhere" is the
+  hole a fooled agent needs. A listed address is paid; anything else is refused with
+  `payee_not_allowed` before a preview token exists — with `MAZA_MCP_CONFIRM_SEND=1`; with it off,
+  before the send is attempted. The list is read from the environment at start-up and
   no tool writes it, so with limits adjustable through the agent it is the
-  control that stays the operator's. `broadcast_tx` does not consult the list: it relays a
-  transaction that was already signed elsewhere, so it carries no signing
-  power of its own; whether it exists at all is decided by its own switch,
-  `MAZA_MCP_ALLOW_BROADCAST` (off by default). `get_status` says so whenever
-  both are set. Broadcast on its own is a supported setup (`MAZA_MCP_ALLOW_SEND`
-  off): what it relays is value this server puts on the network, so it is capped
-  like a payment, and `MAZA_MCP_ALLOW_BROADCAST=1` needs the two caps. There is no
-  preview step for a relay: `preview_send` issues a token for `send` only,
-  and only with `MAZA_MCP_CONFIRM_SEND=1`.
+  control that stays the operator's. The simulated chain is not gated: its money is fake and every
+  result says `simulated: true`, so a rehearsal runs without a list.
+- **A relayed transaction is held to the same list.** `broadcast_tx` relays a transaction that was
+  already signed elsewhere, so it carries no signing power of its own; whether it exists at all is
+  decided by its own switch, `MAZA_MCP_ALLOW_BROADCAST` (off by default). But its outputs are value
+  this server puts on the network, towards addresses this server can read and check, so
+  `checked_broadcast_payees` runs on the decoded bytes before the caps, the ledger and the node:
+  with no list nothing is relayed (`payee_allowlist_unset`), an output whose address is off the
+  list — change included — refuses the whole transaction (`broadcast_payee_not_allowed`), and so
+  does an output carrying value whose script names no address the server can check, because it
+  cannot show that payee is on the list. A relay is capped like a payment (the gross value of its
+  outputs), and `MAZA_MCP_ALLOW_BROADCAST=1` needs the two caps. `get_status` says what the list
+  covers whenever a relay is on, and warns when one is on with no list. There is no preview step
+  for a relay: `preview_send` issues a token for `send` only, and only with
+  `MAZA_MCP_CONFIRM_SEND=1`.
 - **A failure is "unknown" only from the point of no return.** `send` settles
   `unknown` (and charges the cap) when the node goes silent from the moment
   the transaction is handed to it. Anything that fails before that — the
@@ -222,7 +239,15 @@ Decisions worth defending:
   on failure rather than a stale or made-up number (fail-closed), and a
   payment on a dollar-limited server is refused `limits_unpriced` while no
   price is held and while the price held is marked stale — older than 15
-  minutes, the operator's decision: fifteen minutes, then refuse. A quote
+  minutes, the operator's decision: fifteen minutes, then refuse. The
+  operator's instruction, verbatim: "15 minutes, then refuse but explain the
+  meaning of the other choice". So the refusal names the other choice and how
+  to take it: a fresh quote from `get_price` (the venue is retried every 60
+  seconds and the dollar rates every 600, and a round that answers replaces
+  the stale quote), or — for a dollar limit — the limit restated in coins with
+  `MAZA_MCP_MAX_SEND_MAZA` and `MAZA_MCP_MAX_DAILY_MAZA` (`set_spend_limits`
+  with `max_send_maza`/`max_daily_maza`), which needs no price at all. There
+  is no pinned price to convert at. A quote
   is looked at for as long as it is held (a day), with its age, and nothing
   is converted at it while it is stale: not by the limits, not by `convert`;
   a quote that carries no staleness mark is not read as fresh. Limits stated
@@ -236,18 +261,23 @@ Decisions worth defending:
   `dumpprivkey` and friends are structurally refused (asserted in tests and
   live). Params are scalars only — no nested objects (asserted).
 - Audit log redacts `label`, `note`/`comment*`, `message`, `preview_token`;
-  hashes `raw_tx_hex`. The state dir is `0700`, the log `0600`.
+  hashes `raw_tx_hex`. The state dir is `0700`, the log `0600`. A relay's
+  line carries the same three facts a payment's does — the txid, the gross
+  amount in satoshis and the destinations — so the trail accounts for both
+  ways value leaves.
 
 ## 5. What "verified" means here
 
-Counts as of 2026-12-01 (UTC), from the test loader on this tree.
+Counts as of 2026-12-04 (UTC), from the test loader on this tree.
 
-- Mainnet, real money: one self-payment of 0.1 MAZA, made through an agent
+- Mainnet, real money: four self-payments of 0.1 MAZA each, fee only, each to a
+  fresh address of the operator's own wallet — one on 2026-11-29, and three on
+  2026-12-03, the last of them made by this tree. The first was made through an agent
   host that had four tools (`get_status`, `preview_send`, `send`,
   `get_transaction`), a per-transaction cap and a per-day cap both set to
   0.1 MAZA (the limits were stated in coins then), and the payee pinned to
-  one fresh address of the same wallet. A second payment was refused by the
-  daily cap. The retry bug that run
+  one fresh address of the same wallet. A second payment that day was refused
+  by the daily cap. The retry bug that run
   exposed is fixed, and the fix was re-checked against that same ledger: a
   retry now replays the recorded txid and spends nothing. The same transcript
   showed `preview_send` refusing the `note` that `send` takes, and reading the
@@ -257,17 +287,32 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   and a confirm default that `get_status` did not announce; each is fixed
   and tested (`TokenNoteBindingTests`, `ConfirmDefaultVisibilityTests`), and
   `pay()` now admits one caller at a time (`OnePaymentAtATimeTests`). The
-  dollar limits added since have run offline and on the demo chain only: no
-  real money has moved under them.
+  dollar limits added since have run offline and on the demo chain; real money
+  has now moved under them once, on an earlier tree than this one (0.1 MAZA
+  with a cap of 0.00023651 USD in force, the replay answered from the ledger,
+  and an over-cap amount refused before anything was built, signed or
+  relayed). Two further fee-only mainnet transactions on 2026-12-04 exercised
+  the restricted-coin spend path and the relay, costing 2,003 satoshis between
+  them; their record is `docs/evidence-restricted/`.
 - Live, read-only and testnet: RPC capture against a MazaCore **0.16.4**
   mainnet node (24 methods, credentials read in-process, never printed);
   testnet **0.16.3** daemon spawned by `tests/test_live_daemon.py` (3/3);
   public indexer through `tests/test_live_indexer.py` (1/1, merkle proof
   re-verified locally).
-- Offline: 1000 tests in 50 modules — `test_backends.py` 30 (fake transports, shape and
+- Offline: 1125 tests in 53 modules — `test_sdist_completeness.py` 3 (the source distribution carries every file the release ships: each evidence bundle has its own manifest rule, every non-markdown file under docs/ is named by a rule, and the built sdist is checked against the tree file by file), `test_release_version.py` 4 (the release version is declared once: the packaging
+  metadata and the package agree, the number is well formed, the user agent and the
+  command line carry the same one, so a tag cannot describe bytes that disagree
+  about their own version), `test_allowlist_required.py` 15 (a real-money server
+  with no payee list refuses `send` with `payee_allowlist_unset` and reaches no backend, the
+  preview blocks and mints no token, a listed payee is paid and an unlisted one is not, the
+  simulated chain is not gated, no spending example leaves the list unset, and a relay is held
+  to the list: no list refuses it, an unlisted or unnamed output refuses the whole transaction
+  before the node is asked, a listed one is relayed, and the status warns when a relay has no
+  list),
+  `test_backends.py` 32 (fake transports, shape and
   error-translation locks, the admin passthrough and the backup file name
   refused before the node is asked), `test_send_flow.py` 26 (confirmation, payee pin,
-  token persistence, retries, node down), `test_send_guards.py` 14 (token
+  token persistence, retries, node down), `test_send_guards.py` 15 (token
   bound to the note, one payment at a time and the kept token, the
   confirm-default warning, the caps and the ledger on broadcast, the relay's own wording and its
   ledger after a fresh load, the payee named in the receipt and on a replay),
@@ -303,7 +348,10 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   numbers stay; and no capture reaching disk without the masks — a captured
   transaction scrubbed before it is written, and the committed fixtures
   being exactly what the writer hands back),
-  `test_e2e_sdk_client.py` 1 (the official SDK client), `test_config.py` 17
+  `test_e2e_sdk_client.py` 3 (the protocol session, through the official SDK
+  client where it is installed and the documented wire client where it is
+  not, and `examples/sdk_client.py` run twice: with no third-party package at
+  all and forced to the documented wire), `test_config.py` 17
   (a cap that is set is refused by name as configuration whatever the
   switches say — a sign, a separator, an exponent, a ninth decimal, an
   underscore — zero refused by name, well-formed caps passing with the
@@ -317,13 +365,13 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   `test_validation.py` 7 (a pattern matches the whole argument: a trailing
   newline is part of no key, file name or path segment; a daemon figure
   round-trips exactly below 2^26 MAZA), the five files of the limits work —
-  `test_limits.py` 53 (the dollar amount grammar, the one the convert tool
+  `test_limits.py` 57 (the dollar amount grammar, the one the convert tool
   already reads; a conversion written out as integer arithmetic and rounded
   down at the satoshi; the value of coins rounded up; the pair's rules; and
   the stored file: owner-only, one file left behind, a pipe, a link or a
   directory in its place not trusted and a pipe not even opened, an
   oversized file not opened, a file that grew after it was inspected not
-  parsed), `test_limits_file.py` 15 (the stored file as a file system may
+  parsed), `test_limits_file.py` 16 (the stored file as a file system may
    really treat it: a write that takes part of its body is asked for the
    rest, and one that takes nothing is a failure that leaves the old pair;
    a link or a pipe put in the path after the inspection is not followed
@@ -342,7 +390,7 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   changes nothing on a server limited in coins; the tool is listed for a
   capped server in either unit and not for an uncapped one; and what the
   configuration refuses),
-  `test_limit_changes.py` 24 (changing the limits through the tool: a
+  `test_limit_changes.py` 25 (changing the limits through the tool: a
   change takes effect at the next payment with no restart - a dollar pair
   converted there, and refused there if it buys no satoshi; one amount alone
   keeps the other; a day below the payment is refused and nothing changes;
@@ -350,7 +398,7 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   trail while it is on (its default); a changed limit survives a restart; a
   file written by the command line is picked up; and a file that cannot be
   trusted refuses payments until it is written again),
-  `test_limit_cli.py` 27 (the `limit` command:
+  `test_limit_cli.py` 32 (the `limit` command:
   it shows the stored pair with its unit, changes both amounts and says
   what changed from what, leaves the file as it was on a refusal, `check`
   fails while the limits in force cannot be applied, a server already
@@ -366,13 +414,13 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   seven-character prefix, strict percent-decoding, duplicate parameters accepted
   in order with the later value winning, unknown and
   required parameters, the amount rules and their bound),
-  `test_addresses.py` 13 (the chain parameters, the three BIP-173 vectors,
+  `test_addresses.py` 20 (the chain parameters, the three BIP-173 vectors,
   each network and prefix, refused shapes, and why the two decoders are
   tried in their order), `test_money.py` 14 (the plain-decimal grammar, the
   supply limit, zero by permission, canonical and human forms, daemon
   figures), `test_fees.py` 13 (the node's constants, the cut toward zero,
   the tiny-size rule, each branch with its reason, the cap, dust) and
-  `test_rawtx.py` 12 (a transaction assembled byte by byte in the test, each
+  `test_rawtx.py` 15 (a transaction assembled byte by byte in the test, each
   script class the decoder names, witnesses, the total as the gross value of
   the outputs, the supply limit — one output over it, and outputs that together
   exceed it — each early end named by what is missing, absurd counts, trailing
@@ -381,17 +429,19 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   three-leaf root written out by hand, a second implementation of the tree,
   the last leaf paired with itself, the byte order at both ends, positions
   beyond the tree's width, malformed arguments, the tool's bound of 32
-  sibling hashes), `test_audit.py` 30 (free text replaced by its length, a
-  raw transaction by its hash, what a send line names, the owner-only file,
+  sibling hashes), `test_audit.py` 34 (free text replaced by its length, a
+  raw transaction by its hash, what a send line names, a relay line naming
+  the transaction, the gross amount and the destinations too, the owner-only
+  file,
   its tightening when found wider, a failing disk counted rather than
   raised, the bounded mirror, a line a disk takes in parts appended whole
   and a write that takes nothing counted a failure, and — through the
   dispatcher — a call, a
   refused call and a malformed call each leaving their line) and
-  `test_registry.py` 13 (the tool sets a node, a wallet, the three switches
+  `test_registry.py` 15 (the tool sets a node, a wallet, the three switches
   and the demo chain expose, derived from the registry's own table; a failed
   probe; the destructive annotations; unknown arguments refused),
-  `test_read_tools.py` 31 (the read side through the dispatcher: a block by
+  `test_read_tools.py` 32 (the read side through the dispatcher: a block by
   height and by an upper-case hash, a seeded payment with its input, output
   and fee figures, an address outside the wallet, what `inspect` and
   `search` answer, a URI round trip, conversion at a quoted rate rounded
@@ -401,12 +451,14 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   under each filter, history newest first, the toy chain mined, a digit
   that `int()` cannot read refused as an argument error, and a guard
   that no attribute of a backend takes the name of a method of the
-  interface), `test_price.py` 14 (the price display's parsing and
+  interface), `test_price.py` 22 (the price display's parsing and
   fetching half, offline, through a scripted fetch: the venue's pairs
   ranked by volume with a bad row dropped, the keyless dollar rates inside
   one time budget with a missing currency named, a configured key riding a
-  header, a price that is finite, positive and bounded, and the wire form
-  with eight decimals rounded half up) and `test_price_cache.py` 23 (its
+  header, a price that is finite, positive and bounded, the wire form
+  with eight decimals rounded half up, and the stale refusal naming the other
+  choice — a fresh quote from `get_price`, the two coin switches, and no
+  pinned price — the same at both staleness gates) and `test_price_cache.py` 24 (its
   cache, through a fake clock: each source read again after its own
   interval, a clock that steps backwards, a stale and a dropped quote, a
   failed venue read keeping the old pairs and an empty one dropping them,
@@ -419,7 +471,7 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   run; a run removes the directories its checks made, even when a check fails;
   the protocol check drives a failed call as a result and not as a protocol
   error; and the check fails when a call comes back any other way),
-  `test_server.py` 45 (the
+  `test_server.py` 48 (the
   protocol server on its own: one answer per request with the request's
   id, a request without a method refused instead of dropped, a
   notification and a client's own response left unanswered, the version
@@ -435,7 +487,7 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   missing argument named, errors collected, and the shipped tool schemas
   inside what the validator reads and closed to undeclared arguments).
   Three files talk to a server on loopback and assert on the bytes that
-  arrived: `test_http.py` 28 (the fetcher: the request carries the
+  arrived: `test_http.py` 37 (the fetcher: the request carries the
   headers, method and body it was given; a redirect is reported like any
   other status and is not followed; an error status hands back its body
   so an RPC error can be read; the body cap; a body that keeps coming
@@ -457,7 +509,7 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   read on every call; the logged URL keeping scheme, host and path and
   dropping the query; a parameter text or name spelled like an amount
   marker refused before any request is made; a URL this server will not
-  fetch refused by the constructor) and `test_indexer.py` 56 (the indexer
+  fetch refused by the constructor) and `test_indexer.py` 77 (the indexer
   backend against its
   documented API: `received` summing incoming coins and counting a
   payment once it has its confirmations, the whole history read, an
@@ -497,7 +549,7 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   fee larger than the coins each stopping before the wire, six builds that do
   not settle refused when the last is under-funded, silence at the relay an
   unknown outcome; what the signature check does not see — a byte after the
-  transaction — named by a test), `test_mazad_chain.py` 23
+  transaction — named by a test), `test_mazad_chain.py` 25
   (status with what is odd about the node said in its warnings; a block
   by height or by hash and a reference that is neither refused before
   the node is asked; a block the node does not have not found; a
@@ -507,7 +559,7 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   silence and not as a missing transaction; a transaction id that is not
   64 hex characters refused before the node is asked; search by address,
   by 64 hex characters, by height or as unknown text; and a proof built
-  from the block the node returns) and `test_mazad_reads.py` 23 (unspent
+  from the block the node returns) and `test_mazad_reads.py` 25 (unspent
   outputs sorted largest first and capped, a new address with its label,
   the transaction list keeping the sign of each amount and reporting the
   fee as what was paid, a raw transaction relayed as given, diagnostics
@@ -548,7 +600,7 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   sending is on, send off on a real chain, no figure quoted where the limits
   cannot be applied, each figure in its own place, the balance the result
   carries; and a payment on a real chain saying it was broadcast while its
-  replay says nothing moved), `test_backend_routing.py` 33 (what `build()`
+  replay says nothing moved), `test_backend_routing.py` 36 (what `build()`
   assembles from a configuration; where a server with both a node and an
   indexer sends each call, both put on the server's network, and what happens
   when the indexer cannot answer — reported, and the node not asked behind its
@@ -564,14 +616,14 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   the client goes away, for `list` in both forms, and for an interrupt; one for
   a tool that answers no and for a failed self-test; three for an unexpected
   failure, with the traceback shown under debug alone and only the true words
-  turning debug on), `test_address_failures.py` 22 (the refusals of the address
+  turning debug on), `test_address_failures.py` 27 (the refusals of the address
   module, each driven by a string an outside source publishes: BIP-173's valid
   strings, its invalid ones and its invalid segwit addresses; the Bech32 rules
   at MazaCore 0.16.4; the conversions between bytes and five-bit words; a
   Bech32-shaped address that fails refused in one sentence — a wrong checksum,
   a mixed case, a program that breaks a segwit rule; another chain's prefix
   named by that prefix, and where the shape is not met no chain named and the
-  string still read as base58), `test_demo_chain_edges.py` 18 (the toy chain's
+  string still read as base58), `test_demo_chain_edges.py` 20 (the toy chain's
   own refusals and small facts: a transaction paying out more than it takes in;
   an address with a damaged checksum refused with the inspector's reason and by
   send before any coin is counted; no raw transaction relayed; `received`
@@ -579,7 +631,7 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   nothing on the chain unknown with a note; change below the dust limit folded
   into the fee and change at the limit paid back; and a simulated payment
   saying so in its note, its replay claiming no broadcast either),
-  `test_mazad_errors.py` 14 (how a node's refusal is named for an agent: the
+  `test_mazad_errors.py` 16 (how a node's refusal is named for an agent: the
   codes are MazaCore's; `-5` with "Invalid" a bad address and `-8` with "out of
   range" a height the chain has not reached, each rule reading the node's text
   and so wider than the fact it stands for — pinned as it is; a long node text
@@ -588,18 +640,20 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   first 160 characters of its text; a refusal already in this vocabulary passed
   through as it is; and a transaction the node does not have said to be
   missing, not a bad address, once both of the node's lookups were made),
-  `test_policy_housekeeping.py` 10 (what the ledger does around a reservation:
+  `test_policy_housekeeping.py` 20 (what the ledger does around a reservation:
   keys whose day has passed forgotten by the next reservation and a key still
   inside its day kept; a write whose cleanup fails too reported by its first
   cause, the ledger writable again once the fault is gone; a reservation that
   could not be written not remembered, the reservations already in the ledger
   surviving a later one that cannot be written, an older failure of the same
   key still letting it be retried, and the same key paying once the ledger
-  takes writes again; and the durability of the rename itself - the file
-  flushed to the disk before the rename and the state DIRECTORY flushed after
-  it, and a directory flush that fails refused as a write that failed, with
+  takes writes again; and the ordering the rename relies on - the file
+  fsynced before the rename and the state DIRECTORY fsynced after it (the
+  tests observe that ordering; they do not, and cannot, prove a crash
+  outcome on every filesystem), and a directory flush that fails refused as a
+  write that failed, with
   the key not remembered and sends refused until a write succeeds),
-  `test_limits_writes.py` 11 (the stored limits replaced
+  `test_limits_writes.py` 13 (the stored limits replaced
   whole or not at all: a failure reported at the close a coded refusal that
   keeps the old file; a write and a close that both fail one coded refusal; a
   cleanup that cannot remove its temporary file still one; a permissions change
@@ -640,19 +694,28 @@ Counts as of 2026-12-01 (UTC), from the test loader on this tree.
   the daemon's own block roots (testnet), and offline against a reference
   implementation in `tests/test_merkle.py`, so a change in the byte order
   cannot pass the offline suite.
-- Not verified, and named here so that it is not read as verified: the
-  restricted spend path (`listunspent` → `createrawtransaction` →
-  `signrawtransaction` → `sendrawtransaction`) has run only against a
-  scripted node. A scratch daemon here cannot mine, so it holds no coins to
-  spend, and the one real payment above went through the wallet path. The
-  check on a signed transaction sees that the answer is hex, longer than
-  the transaction that was built, and carries that transaction's outputs
-  byte for byte; it does not parse the inputs, and a byte placed after the
-  transaction would go out as signed (a test names this). A relay through
-  `pay()` has been exercised offline only. The dollar limits have moved no
-  real money either: the one payment above was made under limits stated in
-  coins, and the conversion has run against a stand-in price and on the demo
-  chain only.
+- Verified on the live mainnet node, and named here so that what it covers is
+  read exactly: the restricted spend path (`listunspent` → `createrawtransaction` →
+  `signrawtransaction` → `sendrawtransaction`) has now run against the live chain on
+  these bytes, building and signing its own transaction from one named address's
+  coin — `sendtoaddress` was never called on that path — and its record is in
+  `docs/evidence-restricted/`. A scratch daemon still cannot mine, so it holds no
+  coins to spend; the payments above went through the wallet path and the
+  restricted one went through the raw path, and both are recorded. The
+  check on a signed transaction decodes both transactions and compares them
+  field by field: version, locktime, every input's outpoint and sequence
+  number (which must be exactly the outpoints the build selected), and every
+  output's value and script, in the built order. A substituted or reordered
+  input or output, a locktime the build did not write, or a byte after the
+  transaction is refused as `send_aborted` before the relay is called; the
+  tests that name each shape are `test_a_byte_after_the_transaction_is_refused_
+  before_the_wire` and its neighbours in `tests/test_mazad_restricted.py`. A
+  relay through `pay()` has been exercised offline only. The dollar limits have moved
+  real money once: the third payment above was made with a cap of 0.00023651 USD
+  in force, its replay was answered from the ledger with no second payment, and
+  an over-cap amount was refused before anything was built, signed or relayed.
+  The first two payments were made under limits stated in coins, and the
+  conversion itself has run against a stand-in price and on the demo chain.
 
 ## 6. Deliberately not built (yet)
 

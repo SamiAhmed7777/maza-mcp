@@ -159,13 +159,39 @@ class DemoServerTests(unittest.TestCase):
 
 
 class ProbeFailureTests(unittest.TestCase):
-    def test_when_the_probe_fails_the_configuration_decides_and_nothing_is_raised(self):
+    """The registry fails CLOSED: a capability the probe could not confirm is not exposed.
+
+    A node that cannot be reached (or answers nonsense) has not said it can read, hold a wallet or
+    spend. Listing those tools anyway would be a guess made on the operator's behalf, and a tool
+    listed is a tool an agent will try. What is left is what needs no backend: the always-on tools
+    and the local limits tool, which writes a file and asks no node.
+    """
+
+    ALWAYS_ON = ("info", "convert", "verify")
+
+    def test_when_the_probe_fails_no_capability_is_guessed_and_nothing_is_raised(self):
         node = Unreachable()
-        self.assertEqual(enabled_names(config(), node), tools_in(*WALLET_SIDE))
+        self.assertEqual(enabled_names(config(), node), tools_in(*self.ALWAYS_ON))
         indexer = config(mode="indexer", rpc_url="", indexer_url="https://idx.example/indexer")
-        self.assertEqual(enabled_names(indexer, node), tools_in(*READ_SIDE))
+        self.assertEqual(enabled_names(indexer, node), tools_in(*self.ALWAYS_ON))
         bare = config(mode="demo", rpc_url="")
-        self.assertEqual(enabled_names(bare, node), tools_in("info", "convert", "verify"))
+        self.assertEqual(enabled_names(bare, node), tools_in(*self.ALWAYS_ON))
+
+    def test_a_switched_on_send_or_admin_tool_is_not_listed_on_a_failed_probe(self):
+        names = enabled_names(config(allow_send=True, allow_admin=True, **CAPS), Unreachable())
+        self.assertEqual(names, tools_in(*self.ALWAYS_ON, "limits"))
+        for name in ("send", "preview_send", "get_wallet_info", "list_transactions", "rpc_read",
+                     "node_diagnostics", "get_block", "search"):
+            self.assertNotIn(name, names, "%s was listed on a probe that could not answer" % name)
+
+    def test_a_backend_that_answers_nonsense_is_not_trusted_either(self):
+        class Nonsense(Node):
+            def capabilities(self):
+                return ["read", 7, None]
+
+        names = enabled_names(config(allow_send=True, **CAPS), Nonsense())
+        self.assertEqual(names, tools_in(*self.ALWAYS_ON, "limits"))
+        self.assertNotIn("send", names)
 
 
 if __name__ == "__main__":

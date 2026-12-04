@@ -103,6 +103,28 @@ class MessageTests(unittest.TestCase):
         answer = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": [1]})
         self.assertEqual((answer["error"]["code"], answer["error"]["message"]), (INVALID_PARAMS, "params must be an object."))
 
+    def test_an_explicit_null_params_is_refused_while_an_omitted_one_is_not(self):
+        # JSON-RPC 2.0: params MAY be omitted, but when present it must be a structured value; this
+        # server's contract is an object. An explicit null is a malformed member, not "no parameters":
+        # folding it into {} let a malformed request (and a malformed tools/call) look valid.
+        omitted = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        self.assertEqual(omitted["result"], {})
+        fresh = McpStdioServer(demo_tools())  # a session that has negotiated nothing yet
+        for method in ("ping", "initialize", "tools/call"):
+            with self.subTest(method=method):
+                answer = fresh.handle({"jsonrpc": "2.0", "id": 2, "method": method, "params": None})
+                self.assertIn("error", answer, answer)
+                self.assertEqual((answer["error"]["code"], answer["error"]["message"]),
+                                 (INVALID_PARAMS, "params must be an object."))
+        self.assertFalse(fresh.initialize_answered, "a refused initialize negotiated something")
+
+    def test_a_notification_with_null_params_opens_nothing(self):
+        server = McpStdioServer(demo_tools())
+        server.handle(rpc(1, "initialize", **initialize_params("2025-06-18")))
+        self.assertIsNone(server.handle({"jsonrpc": "2.0", "method": "notifications/initialized",
+                                         "params": None}))
+        self.assertFalse(server.initialized)
+
     def test_the_protocol_version_is_the_client_s_when_known_otherwise_the_newest(self):
         self.assertEqual(SUPPORTED_VERSIONS, SUPPORTED)
         for version in SUPPORTED:
@@ -626,6 +648,14 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual((code, out, err), (3, "", "maza-mcp: unexpected failure (RuntimeError): boom detail\n"))
             with self.assertRaises(RuntimeError):
                 self.run_cli(["list"], dict(self.demo(), MAZA_MCP_DEBUG="1"))
+
+
+class MalformedRequestTests(unittest.TestCase):
+    def test_a_message_with_neither_a_method_nor_an_id_is_an_invalid_request(self):
+        server = opened()
+        answer = server.handle({"jsonrpc": "2.0"})
+        self.assertIsNotNone(answer, "a malformed request was dropped without an answer")
+        self.assertEqual((answer["id"], answer["error"]["code"]), (None, INVALID_REQUEST))
 
 
 if __name__ == "__main__":

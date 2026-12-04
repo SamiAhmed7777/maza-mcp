@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "maza-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "MCP server exposing the MAZA cryptocurrency: balances, history, proofs, prices and guarded sends for AI agents"
 readme = "README.md"
 authors = [{name = "Sami Ahmed"}]

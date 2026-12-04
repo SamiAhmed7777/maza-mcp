@@ -207,5 +207,28 @@ class RefusalTests(unittest.TestCase):
         self.assertIn("no inputs", str(caught.exception))
 
 
+class DecodeFullTests(unittest.TestCase):
+    """decode_full is what a field-by-field comparison of two transactions reads, so it carries the
+    whole layout - the witness items per input included. Without them two SegWit transactions that
+    differ only in their signatures compare identically."""
+
+    def test_the_witness_items_of_every_input_are_reported(self):
+        witnesses = [[b"\x30" * 71, b"\x21" + bytes(range(33))], [b"\x01" * 8]]
+        full = rawtx.decode_full(a_transaction([(1, P2PKH_SCRIPT)], inputs=2, witnesses=witnesses).hex())
+        self.assertTrue(full["has_witness"])
+        self.assertEqual([item.get("witness") for item in full["inputs"]],
+                         [["30" * 71, (b"\x21" + bytes(range(33))).hex()], ["01" * 8]])
+
+    def test_two_transactions_that_differ_only_in_their_witness_decode_differently(self):
+        first = a_transaction([(1, P2WPKH_SCRIPT)], witnesses=[[b"\x30" * 71, b"\x21" + bytes(33)]])
+        second = a_transaction([(1, P2WPKH_SCRIPT)], witnesses=[[b"\x30" * 71, b"\x21" + bytes([1]) * 33]])
+        self.assertNotEqual(rawtx.decode_full(first.hex()), rawtx.decode_full(second.hex()))
+
+    def test_a_legacy_transaction_reports_no_witness_items(self):
+        full = rawtx.decode_full(PAYMENT.hex())
+        self.assertFalse(full["has_witness"])
+        self.assertEqual([item.get("witness") for item in full["inputs"]], [[]])
+
+
 if __name__ == "__main__":
     unittest.main()

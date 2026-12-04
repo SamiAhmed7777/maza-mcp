@@ -73,14 +73,16 @@ payment without anyone writing wallet code again. Concretely:
   `MAZA_MCP_AUDIT` is on, its default) is the evidence trail either way.
 - **Two address lists.** `MAZA_MCP_SPEND_FROM` (+ a fixed change address)
   bounds *which coins* may be spent; `MAZA_MCP_ALLOW_TO` bounds *where*
-  `send` may pay (both unset by default). With the payee list set, and
+  value may go. The payee list is required while `MAZA_MCP_ALLOW_SEND=1` on
+  a real chain: with it empty every payment is refused
+  `payee_allowlist_unset` before anything is built or signed, because there is
+  no default payee. With the payee list set, and
   `MAZA_MCP_ALLOW_BROADCAST` left off (its default), `send` pays only
-  destinations the human chose, not the model — and the guarantee is that
-  narrow: it covers `send` alone, and only while broadcasting stays disabled.
-  `broadcast_tx` relays a transaction signed elsewhere, does not consult the
-  payee list, and is off by default. Switch it on and the pin still binds
-  `send`; a relay's outputs are capped like a payment, but their destination
-  is not checked.
+  destinations the human chose, not the model. `broadcast_tx` relays a
+  transaction signed elsewhere and is off by default; when it is on it is held
+  to the same list: with no list nothing is relayed, and every output's
+  address — change included — must be on it (`broadcast_payee_not_allowed`
+  otherwise), so the pin covers both ways value leaves.
 - **Structural refusals.** No private keys ever leave (`dumpprivkey` is
   allowlist-blocked), no arbitrary RPC passthrough, no wallet decryption.
   These aren't prompts asking the model to be careful — they're code paths

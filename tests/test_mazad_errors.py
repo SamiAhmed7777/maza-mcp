@@ -59,10 +59,10 @@ class AddressAndRecordTests(unittest.TestCase):
         reason, message = named(RpcError(-5, text))
         self.assertEqual((reason, len(message)), ("invalid_address", len("The node rejected the address: ") + 120))
 
-    def test_the_rule_reads_the_text_not_the_rpc_so_a_transaction_id_is_called_an_address_here(self):
-        # the breadth, pinned: gettransaction's -5 carries "Invalid" too, and translate() does not ask
-        self.assertEqual(named(RpcError(-5, MISSING_TRANSACTION)),
-                         ("invalid_address", "The node rejected the address: " + MISSING_TRANSACTION))
+    def test_a_missing_wallet_transaction_is_named_absent_not_a_bad_address(self):
+        # gettransaction's -5 carries "Invalid" too; its text names a missing record, so the -5 rule
+        # reads it as absent rather than calling a transaction id a bad address
+        self.assertEqual(named(RpcError(-5, MISSING_TRANSACTION)), ("not_found", "Not found on this node."))
 
     def test_a_minus_five_without_the_word_is_a_missing_record(self):
         self.assertEqual(named(RpcError(-5, "Block not found")), ("not_found", "Not found on this node."))
@@ -79,10 +79,11 @@ class ParameterTests(unittest.TestCase):
         self.assertEqual(named(RpcError(-8, "Invalid conf_target")),
                          ("invalid_parameter", "The node rejected a parameter: Invalid conf_target"))
 
-    def test_the_rule_reads_the_text_not_the_rpc_so_an_option_error_reads_as_a_height_here(self):
-        # the breadth, pinned: createrawtransaction's locktime option says "out of range" too, and this
-        # server never passes that option
-        self.assertEqual(named(RpcError(-8, "Invalid parameter, locktime out of range"))[0], "not_found")
+    def test_an_option_error_that_says_out_of_range_is_not_read_as_a_height(self):
+        # the breadth, pinned: createrawtransaction's locktime option says "out of range" too, and a
+        # locktime is not a block: only the documented "Block height out of range" is an absence
+        self.assertEqual(named(RpcError(-8, "Invalid parameter, locktime out of range")),
+                         ("invalid_parameter", "The node rejected a parameter: Invalid parameter, locktime out of range"))
 
 
 class WalletFaultTests(unittest.TestCase):
@@ -150,6 +151,22 @@ class TransactionLookupTests(unittest.TestCase):
     def test_both_of_the_node_s_lookups_were_made_before_it_said_so(self):
         answered(self.tools, "get_transaction", {"txid": TXID})
         self.assertEqual(self.seen.count("getrawtransaction") >= 1 and self.seen.count("gettransaction") >= 1, True)
+
+
+
+
+class UnnamedErrorTests(unittest.TestCase):
+    """An error the node documents for one thing is not read as another: only -8 "Block height
+    out of range" means a block height is absent, and an error this module does not know keeps
+    its own code instead of being reported as "not found"."""
+
+    def test_a_generic_minus_five_is_not_reported_as_absent(self):
+        for text in ("some wallet failure", "Miscellaneous error", "Invalid parameter"):
+            reason, _message = named(RpcError(-5, text))
+            self.assertNotEqual(reason, "not_found", text)
+
+    def test_a_locktime_out_of_range_is_not_an_absent_block(self):
+        self.assertEqual(named(RpcError(-8, "Invalid parameter, locktime out of range"))[0], "invalid_parameter")
 
 
 if __name__ == "__main__":

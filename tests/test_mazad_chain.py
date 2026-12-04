@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
-from mazad_harness import FROM, Node, OTHER, RpcError, RpcTransportError, backend, error_of, main_address, script  # noqa: E402
+from mazad_harness import FROM, Node, NotFound, OTHER, RpcError, RpcTransportError, backend, error_of, main_address, script  # noqa: E402
 from outcome_harness import value_of  # noqa: E402
 
 
@@ -145,7 +145,9 @@ class BlockAndTransactionTests(unittest.TestCase):
         for failure, reason, message in (
                 (RpcError(-1, "internal error"), "rpc_error", "The node returned an error (-1): internal error"),
                 (RpcError(-8, "Invalid parameter"), "invalid_parameter", "The node rejected a parameter: Invalid parameter"),
-                (RpcError(-5, "some wallet failure"), "not_found", "No block at height 999999.")):
+                # a -5 the height contract does not name is the node's own failure: it is passed on,
+                # not turned into "the chain has no such block"
+                (RpcError(-5, "some wallet failure"), "rpc_error", "The node returned an error (-5): some wallet failure")):
             with self.subTest(answer=str(failure)):
                 node = Node(**script(getblockhash=failure))
                 exc = error_of(lambda: backend(node).block(999999))
@@ -334,3 +336,20 @@ class SearchAndProofTests(unittest.TestCase):
         node = Node(**script(getblockhash=lambda node, height: "cd" * 32, getblock=block))
         exc = error_of(lambda: backend(node).proof(7, "ff" * 32))
         self.assertEqual((type(exc).__name__, exc.message), ("NotFound", "Transaction %s is not in block 7." % ("ff" * 32)))
+
+
+class HeightErrorContractTests(unittest.TestCase):
+    """getblockhash's documented "Block height out of range" (-8) is the ONLY answer that means
+    the chain has no such height. Any other failure is the node's own and is passed on."""
+
+    def test_a_generic_minus_five_on_a_height_lookup_is_not_a_missing_block(self):
+        node = Node(**script(getblockhash=RpcError(-5, "some wallet failure")))
+        caught = error_of(lambda: backend(node).block(999999))
+        self.assertNotEqual(caught.reason, "not_found")
+        self.assertNotIsInstance(caught, NotFound)
+
+    def test_the_documented_out_of_range_answer_is_a_missing_block(self):
+        node = Node(**script(getblockhash=RpcError(-8, "Block height out of range")))
+        caught = error_of(lambda: backend(node).block(999999))
+        self.assertIsInstance(caught, NotFound)
+

@@ -49,9 +49,37 @@ from .uri import UriError, format_uri, parse_uri
 SATS_PER_MAZA = 100_000_000
 PREVIEW_TOKEN_TTL_S = 600
 # a consumed token must stay known for as long as it could still be valid (policy.py keeps them)
-assert TOKEN_RETENTION_S >= PREVIEW_TOKEN_TTL_S, "consumed preview tokens would be forgotten while still valid"
+if TOKEN_RETENTION_S < PREVIEW_TOKEN_TTL_S:  # an explicit raise, so python -O cannot skip it
+    raise RuntimeError("policy.TOKEN_RETENTION_S is shorter than tools.PREVIEW_TOKEN_TTL_S: a consumed "
+                       "preview token would be forgotten while it could still be valid")
 PREVIEW_TOKEN_MEMORY = 1000
 _USD_RE = re.compile(r"^\d{1,12}(?:\.\d{1,8})?$")
+
+# The rule for a server that can spend real coins: value leaves only towards an address the operator
+# listed in MAZA_MCP_ALLOW_TO. With no list there is no default payee, so a payment is refused before
+# anything is built, signed or relayed. One wording, used by the refusal and by the preview.
+ALLOWLIST_UNSET_MESSAGE = (
+    "This server can spend real MAZA and the operator has not set MAZA_MCP_ALLOW_TO, the list of "
+    "addresses it may pay: with no list there is no permitted payee, so every payment is refused "
+    "before anything is built or signed. Ask the operator to set MAZA_MCP_ALLOW_TO to the addresses "
+    "this server may pay, then call again.")
+
+# The same rule for a relayed transaction. It is a second sentence, not a second rule: a raw
+# transaction was signed elsewhere, so this server cannot see who chose its outputs, and the list
+# is the one bound no tool can change. One wording per refusal, used by the tool and the status.
+BROADCAST_ALLOWLIST_UNSET_MESSAGE = (
+    "This server can relay a signed transaction that spends real MAZA and the operator has not set "
+    "MAZA_MCP_ALLOW_TO, the list of addresses it may pay: with no list there is no permitted payee, "
+    "so the transaction is refused before it is relayed. Ask the operator to set MAZA_MCP_ALLOW_TO "
+    "to the addresses this server may pay - every output, change included - then call again.")
+BROADCAST_PAYEE_NOT_ALLOWED_MESSAGE = (
+    "The operator listed which addresses this server may pay (MAZA_MCP_ALLOW_TO), and this "
+    "transaction pays at least one address that is not one of them (change included). Nothing was "
+    "relayed. Ask the operator to add the address first.")
+BROADCAST_UNNAMED_OUTPUT_MESSAGE = (
+    "The operator listed which addresses this server may pay (MAZA_MCP_ALLOW_TO), and this "
+    "transaction has an output carrying value to a script this server can read no address from, so "
+    "it cannot show that payee is on the list. Nothing was relayed.")
 
 INSTRUCTIONS = (
     "MAZA for AI agents. Money: pass amounts as amount_maza, a decimal STRING with at most 8 places "
@@ -173,13 +201,19 @@ def get_status(t, args):
     if t.config.allow_send and not t.config.spend_from:
         warnings.append("Spending is enabled with the WHOLE wallet balance in scope. Set MAZA_MCP_SPEND_FROM to "
                         "restrict send to named addresses.")
+    if t.real_spend and not t.config.allow_to:
+        warnings.append("Spending is enabled on real money with NO payee list: every send is refused until "
+                        "MAZA_MCP_ALLOW_TO names the addresses this server may pay.")
     if t.config.allow_send and not t.config.confirm_send:
         warnings.append("Spending is enabled WITHOUT a preview step (MAZA_MCP_CONFIRM_SEND is 0): one send call "
                         "pays. Set MAZA_MCP_CONFIRM_SEND=1 to require the preview_token of a preview_send first.")
     if t.config.allow_to and t.broadcast_enabled:
         warnings.append("Payees are pinned (MAZA_MCP_ALLOW_TO) and broadcasting is on (MAZA_MCP_ALLOW_BROADCAST): "
-                        "the pin binds send only. broadcast_tx relays a transaction signed elsewhere and does not "
-                        "consult the list; its outputs still count against the caps.")
+                        "a broadcast_tx's outputs are checked against the list too, change included, and its "
+                        "gross value still counts against the caps.")
+    if t.broadcast_enabled and not t.config.allow_to:
+        warnings.append("Broadcasting is enabled on real money with NO payee list: every broadcast_tx is refused "
+                        "until MAZA_MCP_ALLOW_TO names the addresses its outputs may pay (change included).")
     if t.audit.failures:
         warnings.append("The audit log could not be written %d time(s); tool calls continue." % t.audit.failures)
     ledger = t.policy.health()
@@ -443,8 +477,8 @@ def convert(t, args):
                                   "rate." % (quote.get("reason") or "unknown"), attempts=quote.get("attempts"))
     too_old = conversion_refusal(price)
     if too_old is not None:
-        fail("price_unavailable", "No conversion is made: %s. Never guess a rate; get_price shows the price "
-                                  "with its age." % too_old, attempts=quote.get("attempts"))
+        fail("price_unavailable", "No conversion is made: %s Never guess a rate." % too_old,
+             attempts=quote.get("attempts"))
     rate = Decimal(price["usd"])
     if rate <= 0:
         fail("price_unavailable", "The price source returned a non-positive rate; no conversion is possible.")
@@ -619,6 +653,8 @@ def preview_send(t, args):
     elif report["network"] != t.network:
         blocking.append({"code": "wrong_network",
                          "message": "This is a %s-network address; this server works on %s." % (report["network"], t.network)})
+    elif not t.config.allow_to and t.real_spend:
+        blocking.append({"code": "payee_allowlist_unset", "message": ALLOWLIST_UNSET_MESSAGE})
     elif not t.payee_allowed(args["to_address"]):
         blocking.append({"code": "payee_not_allowed",
                          "message": "The operator listed which addresses this server may pay (MAZA_MCP_ALLOW_TO), and "
@@ -766,8 +802,10 @@ def send(t, args):
       "Relay a transaction that was signed elsewhere (multisig treasuries, offline signing, batch payouts). "
       "raw_tx_hex only: no key, no signature is made here. The server decodes it locally and applies the "
       "same caps to the gross value of its outputs (conservative: change included) before relaying it. "
-      "It has no preview step: the preview_token of preview_send does not apply to it, whatever "
-      "MAZA_MCP_CONFIRM_SEND is set to.",
+      "The operator's payee list (MAZA_MCP_ALLOW_TO) holds here as it holds `send`: with no list nothing "
+      "is relayed, and every output's address - change included - must be on the list, or the whole "
+      "transaction is refused before the node is asked. It has no preview step: the preview_token of "
+      "preview_send does not apply to it, whatever MAZA_MCP_CONFIRM_SEND is set to.",
       schema({"raw_tx_hex": {"type": "string", "minLength": 60, "maxLength": 4000000,
                              "description": "The fully signed transaction, hexadecimal. Its sha256 is what the audit trail keeps."},
               "idempotency_key": _with(IDEMPOTENCY_KEY, description="Optional; defaults to a key derived from the transaction.")},
@@ -783,9 +821,13 @@ def broadcast_tx(t, args):
     gross = decoded["output_total_sats"]
     if gross <= 0:
         fail("invalid_tx", "The transaction carries no value.")
+    outputs = decoded["outputs"]
+    # The payee rule, on the decoded bytes: before the caps, the ledger and the node. A relay is
+    # value this server puts on the network, so the list that holds `send` holds it too.
+    if not t.simulated:
+        t.checked_broadcast_payees(outputs)
     key = args.get("idempotency_key") or "bc:" + hashlib.sha256(raw.lower().encode("ascii")).hexdigest()
     fingerprint = request_fingerprint("rawtx", gross, hashlib.sha256(raw.lower().encode("ascii")).hexdigest())
-    outputs = decoded["outputs"]
     decoded.update({
         "output_total_maza_short": _maza(gross),
         "outputs": [dict(row, amount_maza_short=_maza(row["value_sats"])) for row in outputs],
@@ -798,6 +840,12 @@ def broadcast_tx(t, args):
              "transaction (it has no broadcast of its own); the switch is on, but the backend cannot do it.")
     result = t.pay(key, fingerprint, gross, ", ".join(sorted({row["address"] for row in outputs if row.get("address")})) or "raw transaction",
                    lambda: t.backend.broadcast(raw), extra=decoded, relay=True)
+    # The answer and the audit line carry the three facts a payment's do - the transaction, the
+    # gross value of its outputs (the figure the caps were applied to) and the destinations - so a
+    # relay is not the one way value leaves that the trail cannot account for.
+    result.setdefault("amount_sats", gross)
+    result.setdefault("amount_maza_short", _maza(gross))
+    result["to_addresses"] = sorted({row["address"] for row in outputs if row.get("address")})
     result["explorer_url"] = t.explorer("tx", result.get("txid"))
     return result
 
@@ -859,6 +907,21 @@ def _tx_text(env):
         "" if r.get("fee_sats") is not None else " (inputs not resolved)")
 
 
+def _convert_text(env):
+    """The convert summary, in the direction that was actually converted.
+
+    A to=usd answer carries ``amount_maza_short`` and ``usd``; a to=maza answer carries the
+    dollar amount in ``usd`` and the coin amount in ``amount_maza_short``. The text names the
+    input unit first, so an agent repeating it back cannot invert the pair.
+    """
+    r = env["result"]
+    if r.get("to") == "maza":
+        return "%s USD = %s MAZA at %s USD/MAZA (indicative)." % (
+            r.get("usd"), r.get("amount_maza_short"), r.get("rate_usd_per_maza"))
+    return "%s MAZA = %s USD at %s USD/MAZA (indicative)." % (
+        r.get("amount_maza_short"), r.get("usd"), r.get("rate_usd_per_maza"))
+
+
 def _limits_text(limits):
     """The ``Limits:`` clause of get_status's text - the same whether or not the chain answered.
 
@@ -909,8 +972,7 @@ SUMMARIES = {
         env["result"].get("amount_maza_short") or "an unspecified amount", env["result"].get("address"),
         " Warnings: " + " ".join(env["result"]["warnings"]) if env["result"].get("warnings") else ""),
     "make_uri": lambda env: "%s (round trip %s)." % (env["result"].get("uri"), "ok" if env["result"].get("round_trip_ok") else "FAILED"),
-    "convert": lambda env: "%s = %s USD at %s USD/MAZA (indicative)." % (
-        env["result"].get("amount_maza_short"), env["result"].get("usd"), env["result"].get("rate_usd_per_maza")),
+    "convert": _convert_text,
     "get_price": lambda env: ("MAZA is about %s USD (%s, %s s old%s)." % (
         env["result"]["price"]["usd"], env["result"]["price"]["source"], env["result"]["price"]["age_s"],
         ", STALE" if env["result"]["price"].get("stale") else "")) if env["result"].get("price") else
@@ -934,7 +996,8 @@ SUMMARIES = {
         env["result"].get("fee_maza_short") or "unknown", env["result"].get("note")) if not env["result"].get("replayed")
         else "Already sent earlier with this idempotency_key: tx %s. Nothing was sent again." % env["result"].get("txid"),
     "broadcast_tx": lambda env: "Broadcast a signed transaction with %s MAZA in outputs. tx %s, unconfirmed." % (
-        env["result"].get("output_total_maza_short"), env["result"].get("txid")),
+        env["result"].get("amount_maza_short")
+        or (env["result"].get("transaction") or {}).get("output_total_maza_short"), env["result"].get("txid")),
     "node_diagnostics": lambda env: "Node: %d peer(s), uptime %s s, relay fee %s sat/kB, %s." % (
         env["result"].get("peer_count") or 0, env["result"].get("uptime_s"),
         env["result"].get("relay_fee_per_kb_sats"), "wallet loaded" if env["result"].get("wallet_loaded") else "no wallet"),
@@ -976,6 +1039,10 @@ class MazaTools:
         # that starts this server before mazad is up must still get a server (one that
         # reports the outage), not a process that dies in its constructor.
         self.send_enabled = bool(config.allow_send or self.simulated) and SPEND in capabilities(self.backend, config)
+        # Real spending is the case the payee rule is about: a non-simulated backend with the operator's
+        # spend switch on. The demo chain's money is fake and every result says so, so a rehearsal is not
+        # gated on a list (see payee_allowed).
+        self.real_spend = bool(config.allow_send) and not self.simulated
         self.broadcast_enabled = bool(config.allow_broadcast) and not self.simulated and bool(config.rpc_url)
         # Value may leave this server in two ways - a payment from the node wallet, or a transaction
         # relayed for a signer elsewhere - and both are capped. The simulated chain with sending
@@ -1095,8 +1162,10 @@ class MazaTools:
         simulated = self.simulated and bool(spec and spec.chain)
         facts = {}
         if isinstance(result, dict):
+            # A relay's destinations are its outputs, so its line names them the way a payment's
+            # line names its payee: one fact, "to", whichever tool moved the value.
             facts = {"txid": result.get("txid"), "amount_sats": result.get("amount_sats"),
-                     "to": result.get("to_address")}
+                     "to": result.get("to_address") or ", ".join(result.get("to_addresses") or [])}
         self.audit.record(name, arguments, error is None, error=None if error is None else error.code, **facts)
         if error is None:
             env = {"ok": True, "tool": name, "simulated": simulated, "sats_per_maza": SATS_PER_MAZA, "result": result}
@@ -1173,11 +1242,12 @@ class MazaTools:
                 too_old = conversion_refusal(self.limits_price) if self.limits_price else None
                 if too_old is not None or price is None or price == "0.00000000":
                     self._no_caps(stored)
-                    why = too_old or ("the price the feed gave is too small to state in 8 decimal places"
-                                      if price is not None else (self._price_reason or "no MAZA price is held yet"))
+                    if price == "0.00000000":
+                        why = "the price the feed gave is too small to state in 8 decimal places"
+                    else:
+                        why = too_old or (self._price_reason or "no MAZA price is held yet")
                     raise PolicyError("limits_unpriced", "No MAZA price is held that a dollar limit can be converted at "
-                                                        "(%s), so the limits cannot be applied. Nothing was sent. Ask "
-                                                        "again in a moment, or state the limits in MAZA." % why)
+                                                        "(%s), so the limits cannot be applied. Nothing was sent." % why)
             try:
                 send, daily = limit_store.pair(currency, send_text, daily_text, price)
             except LimitsError as exc:
@@ -1393,17 +1463,52 @@ class MazaTools:
         return report
 
     def payee_allowed(self, address):
-        """True when `send` may pay `address`: always, unless the operator pinned payees."""
+        """True when `send` may pay `address`: only when the operator listed it.
+
+        A server that can spend real coins has no default payee. With no list nothing is allowed - the
+        refusal says why (checked_payee, preview_send) - because "pay anywhere" is exactly the hole a
+        fooled agent needs. The simulated chain is the one server not gated: its money is fake and every
+        result carries `simulated: true`, so a rehearsal runs without a list.
+        """
         allowed = self.config.allow_to
-        return not allowed or address in allowed
+        if not allowed:
+            return not self.real_spend
+        return address in allowed
 
     def checked_payee(self, address):
         """The address checks of a payment: valid, right network, AND on the operator's list."""
         self.checked_address(address)
+        if not self.config.allow_to and self.real_spend:
+            # Before the preview token, the ledger and the backend: no build, no sign, no relay.
+            fail("payee_allowlist_unset", ALLOWLIST_UNSET_MESSAGE, allowlist_configured=False)
         if not self.payee_allowed(address):
             fail("payee_not_allowed", "The operator listed which addresses this server may pay (MAZA_MCP_ALLOW_TO), "
                                       "and this is not one of them. Ask the operator to add the address first.",
                  allowed_payees=len(self.config.allow_to))
+
+    def checked_broadcast_payees(self, outputs):
+        """Every output of a relayed transaction must name an address the operator listed.
+
+        `send` names one payee; a raw transaction names as many as it has outputs, change
+        included, and it was signed where this server could not see who chose them. The list is the
+        one bound no tool can change, so a relay that could pay anywhere would be exactly the hole
+        it exists to close: with no list nothing is relayed, an output off the list refuses the
+        whole transaction, and so does an output carrying value whose script names no address this
+        server can check (it cannot show that payee is on the list). Checked on the decoded bytes,
+        before the caps, the ledger and the node. The simulated chain never reaches here: its
+        backend cannot broadcast at all, and its money is fake.
+        """
+        if not self.config.allow_to:
+            fail("payee_allowlist_unset", BROADCAST_ALLOWLIST_UNSET_MESSAGE, allowlist_configured=False)
+        unlisted = sorted({row.get("address") for row in outputs
+                           if row.get("address") and row.get("address") not in self.config.allow_to})
+        if unlisted:
+            fail("broadcast_payee_not_allowed", BROADCAST_PAYEE_NOT_ALLOWED_MESSAGE,
+                 unlisted_payees=len(unlisted))
+        unnamed = [row.get("n") for row in outputs if row.get("address") is None and row.get("value_sats")]
+        if unnamed:
+            fail("broadcast_payee_not_allowed", BROADCAST_UNNAMED_OUTPUT_MESSAGE,
+                 unnamed_outputs=unnamed[:10])
 
     def explorer(self, kind, value):
         base = self.config.explorer_url
@@ -1522,30 +1627,33 @@ class MazaTools:
         again = ("call broadcast_tx again with the same idempotency_key" if relay else
                  "call preview_send once more, then send with the new preview_token"
                  if self.config.confirm_send else "call send again with the same idempotency_key")
-        if self._capped:
-            # The caps are for NEW money leaving. A key the ledger has settled sends nothing
-            # whatever happens below, so it is answered from the ledger even on a day whose cap
-            # is full - exactly when an agent most needs to hear that its payment DID go
-            # through, rather than a refusal that reads as if it had not.
-            try:
-                new_payment = self._settled(key, fingerprint) is None
-            except PolicyError as exc:
-                if exc.code != "idempotency_conflict":
-                    raise  # an unreadable ledger stops everything, replays included
-                # Key reused with other parameters: reported below by the second lookup. If a
-                # token was handed in, it is marked used first and stays used: the payment it
-                # belongs to can never be made under this key.
-                new_payment = True
-            if new_payment:
-                # The token is checked and marked used HERE: after the ledger has said this is a
-                # new payment (a settled key needs none), before the caps and before anything is
-                # reserved, so a token that fails leaves no trace in the ledger.
+        # The caps are for NEW money leaving. A key the ledger has settled sends nothing whatever
+        # happens below, so it is answered from the ledger even on a day whose cap is full - exactly
+        # when an agent most needs to hear that its payment DID go through, rather than a refusal
+        # that reads as if it had not.
+        try:
+            new_payment = self._settled(key, fingerprint) is None
+        except PolicyError as exc:
+            if exc.code != "idempotency_conflict":
+                raise  # an unreadable ledger stops everything, replays included
+            # Key reused with other parameters: reported below by the second lookup. If a
+            # token was handed in, it is marked used first and stays used: the payment it
+            # belongs to can never be made under this key.
+            new_payment = True
+        if new_payment:
+            # The token is checked and marked used HERE: after the ledger has said this is a
+            # new payment (a settled key needs none), before the caps and before anything is
+            # reserved, so a token that fails leaves no trace in the ledger.
+            # It is marked used on a simulated or uncapped server too: the preview step is
+            # not part of the caps, and a token a toy chain accepted twice is not one-use.
+            if self._capped:
                 # The limits in force NOW go on the policy before the token is spent: a pair changed
                 # since the last check, or a price that moved, applies to this payment, and a limit that
                 # cannot be applied refuses it with the token left unused.
                 self.refresh_limits()
-                if use_token is not None:
-                    use_token()
+            if use_token is not None:
+                use_token()
+            if self._capped:
                 try:
                     self.policy.check(sats)
                 except PolicyError as exc:
@@ -1567,8 +1675,13 @@ class MazaTools:
                                         "confirming that nothing was sent." % (thing, look, entry.get("to")),
                      to_address=entry.get("to"), amount_sats=entry.get("amount_sats"))
             # any other state is a recorded, definite failure: this key may be retried
-        # check() and reserve() are two ledger operations, made one step by the guard in pay().
-        self.policy.reserve(key, fingerprint, to_label, sats)
+        # check() and reserve() are two ledger operations, made one step by the guard in pay(); the
+        # reservation itself re-reads the caps under its own lock, so a caller that lost the room
+        # between check() and here is refused at admission rather than after the money has left.
+        try:
+            self.policy.reserve(key, fingerprint, to_label, sats)
+        except PolicyError as exc:
+            raise self.in_dollars(exc) from None
         try:
             result = action()
         except BackendError as exc:

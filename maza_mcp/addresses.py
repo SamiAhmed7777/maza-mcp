@@ -1,16 +1,25 @@
 """Address inspection for MAZA, inherited from MazaCore's chain parameters.
 
 Source of truth: MazaCore src/chainparams.cpp at tag 0.16.4 (commit 03e8f72,
-lines 175-181, 305-311 and 410-416; the same parameters at v0.16.3):
+lines 175-181, 305-311 and 410-416; the same parameters at v0.16.3). The
+citation is reproducible from a MazaCore checkout:
+
+    git show 0.16.4:src/chainparams.cpp | sed -n '175,181p;305,311p;410,416p'
+
+and those lines carry exactly the values in NETWORKS below (tests/test_address_failures.py,
+``AddressSourceCitationTests``, reads the citation out of this docstring and pins the values).
 
     main     base58Prefixes[PUBKEY_ADDRESS] = 50   (addresses start "M")
              base58Prefixes[SCRIPT_ADDRESS] = 9    bech32_hrp = "maza"
     test     88 / 188                               bech32_hrp = "tmaza"
     regtest  140 / 19                               bech32_hrp = "rmaza"
 
-Base58Check uses a DOUBLE SHA-256 checksum (Bitcoin-family rule). Bech32
-follows BIP173 (SegWit is active on MAZA mainnet: the live node reports
-``bip9_softforks.segwit.status = "active"``).
+Base58Check uses a DOUBLE SHA-256 checksum (Bitcoin-family rule). Bech32 is decoded
+structurally: BIP-173 for a witness version 0 program and BIP-350 (Bech32m) for
+versions 1..16. The live mainnet node of 2026-12-02 (MazaCore 0.16.4, read-only check)
+reports the softforks bip34, bip66 and bip65 and carries no segwit entry in
+``getblockchaininfo``; this module therefore asserts no activation state, only that the
+encodings are well formed.
 
 This module is structural only: it says whether an address is WELL-FORMED
 and which network it belongs to. It never says an address belongs to anyone.
@@ -32,6 +41,8 @@ NETWORKS = {
 
 _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_BECH32_CONST = 1
+_BECH32M_CONST = 0x2BC830A3  # BIP-350: the checksum for witness versions 1..16
 
 
 def _double_sha256(data):
@@ -119,8 +130,9 @@ def _convertbits(data, frombits, tobits, pad=True):
     return ret
 
 
-def bech32_decode(text):
-    """-> (hrp, data-without-checksum) or None. BIP173 checksum (constant 1)."""
+def bech32_decode(text, constant=_BECH32_CONST):
+    """-> (hrp, data-without-checksum) or None. The checksum ``constant`` is 1 for Bech32
+    (BIP-173, witness v0) and 0x2bc830a3 for Bech32m (BIP-350, witness v1..16)."""
     if len(text) > 90 or any(ord(char) < 33 or ord(char) > 126 for char in text):
         return None
     if text.lower() != text and text.upper() != text:
@@ -133,25 +145,69 @@ def bech32_decode(text):
         return None
     hrp = text[:pos]
     data = [_BECH32_CHARSET.find(char) for char in text[pos + 1:]]
-    if _bech32_polymod(_bech32_hrp_expand(hrp) + data) != 1:
+    if _bech32_polymod(_bech32_hrp_expand(hrp) + data) != constant:
         return None
     return hrp, data[:-6]
 
 
+def bech32_problem(text, constant=_BECH32_CONST):
+    """The rule that refuses ``text`` as Bech32, named, or None when no rule does.
+
+    ``bech32_decode`` answers only "decoded or not"; this names the rule, so a caller (and a
+    test) can say WHY a string was refused instead of inferring it. The rules are BIP-173's,
+    checked in the decoder's own order: printable range, mixed case, length, separator present,
+    prefix non-empty, at least six checksum characters, alphabet, checksum. ``constant`` is the
+    checksum the encoding must carry: 1 for Bech32 (witness version 0), 0x2bc830a3 for Bech32m
+    (versions 1..16).
+    """
+    if not isinstance(text, str):
+        return "not a string"
+    if any(ord(char) < 33 or ord(char) > 126 for char in text):
+        return "character outside the printable range"
+    if len(text) > 90:
+        return "string longer than 90 characters"
+    if text.lower() != text and text.upper() != text:
+        return "mixed case"
+    text = text.lower()
+    pos = text.rfind("1")
+    if pos < 0:
+        return "no separator character"
+    if pos == 0:
+        return "empty human-readable part"
+    if pos + 7 > len(text):
+        return "fewer than six checksum characters"
+    if not all(char in _BECH32_CHARSET for char in text[pos + 1:]):
+        return "character outside the bech32 alphabet"
+    hrp = text[:pos]
+    data = [_BECH32_CHARSET.find(char) for char in text[pos + 1:]]
+    if _bech32_polymod(_bech32_hrp_expand(hrp) + data) != constant:
+        return "checksum does not verify"
+    return None
+
+
 def decode_segwit_address(hrp, text):
-    """-> (witness_version, program_bytes) or None. BIP173 address decode."""
-    decoded = bech32_decode(text)
+    """-> (witness_version, program_bytes) or None.
+
+    BIP-173 for witness version 0 and BIP-350 for versions 1..16: a v0 program is encoded with
+    the Bech32 checksum and a v1+ program with Bech32m, and neither checksum is accepted for the
+    other version. (A v1+ address carrying the legacy Bech32 checksum is the encoding BIP-350
+    forbids: it is refused here, not read as a well-formed address.)"""
+    decoded = bech32_decode(text, _BECH32_CONST)
+    if decoded is not None:
+        hrp_got, data = decoded
+        if hrp_got == hrp and data and data[0] == 0:
+            converted = _convertbits(data[1:], 5, 8, False)
+            if converted is None or len(converted) not in (20, 32):
+                return None
+            return 0, converted
+    decoded = bech32_decode(text, _BECH32M_CONST)
     if decoded is None:
         return None
     hrp_got, data = decoded
-    if hrp_got != hrp:
+    if hrp_got != hrp or not data or data[0] == 0 or data[0] > 16:
         return None
     converted = _convertbits(data[1:], 5, 8, False)
     if converted is None or len(converted) < 2 or len(converted) > 40:
-        return None
-    if data[0] > 16:
-        return None
-    if data[0] == 0 and len(converted) not in (20, 32):
         return None
     return data[0], converted
 

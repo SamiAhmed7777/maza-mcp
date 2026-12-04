@@ -108,9 +108,10 @@ class DemoRefusalTests(unittest.TestCase):
         unspent = (self.chain._coinbase_txid(5), 0)  # the newest coin; the first three paid the seed
         self.assertEqual(refusal(lambda: self.chain._make_tx([unspent], [(self.chain.bob, COINBASE_SATS + 1)])),
                          ("insufficient_funds", "demo: outputs exceed inputs"))
-        # and a coin the chain does not know is not a payment at all
-        self.assertEqual(refusal(lambda: self.chain._make_tx([("ff" * 32, 0)], [(self.chain.bob, COIN)]))[0],
-                         "escaped")
+        # and a coin the chain does not know is not a payment at all: refused in the backend's own
+        # vocabulary (it used to escape as a KeyError, which is not an answer an agent can read)
+        self.assertEqual(refusal(lambda: self.chain._make_tx([("ff" * 32, 0)], [(self.chain.bob, COIN)])),
+                         ("invalid_input", "demo: input %s/0 is not a coin this chain holds" % ("ff" * 32)))
 
     def test_an_address_with_a_damaged_checksum_is_refused_with_the_inspector_s_reason(self):
         self.assertFalse(addresses.inspect(damaged(self.chain.alice))["valid"])
@@ -219,6 +220,34 @@ class SimulatedPaymentNoteTests(unittest.TestCase):
         self.assertEqual(again["result"]["note"], "Replayed from the ledger: nothing was sent again.")
         self.assertNotIn("Broadcast to the network", again["text"])
         self.assertIn("Nothing was sent again", again["text"])
+
+
+
+
+class RefusedBuildLeavesTheChainAloneTests(unittest.TestCase):
+    """A transaction the toy refuses leaves the chain exactly as it was, counter included: the
+    counter names a transaction, so a refused build must not consume a name."""
+
+    def setUp(self):
+        self.chain = DemoBackend()
+
+    def state(self):
+        return (self.chain.height, len(self.chain.txs), len(self.chain.mempool),
+                len(self.chain._utxos), self.chain._tx_counter, len(self.chain.wallet),
+                tuple(sorted(self.chain.coinbase_txid)))
+
+    def test_a_coin_the_chain_does_not_know_is_refused_before_the_counter_moves(self):
+        before = self.state()
+        refused = refusal(lambda: self.chain._make_tx([("ff" * 32, 0)], [(self.chain.bob, COIN)]))
+        self.assertEqual(refused[0], "invalid_input")
+        self.assertEqual(self.state(), before)
+
+    def test_paying_out_more_than_the_inputs_hold_is_refused_before_the_counter_moves(self):
+        unspent = (self.chain._coinbase_txid(5), 0)
+        before = self.state()
+        refused = refusal(lambda: self.chain._make_tx([unspent], [(self.chain.bob, COINBASE_SATS + 1)]))
+        self.assertEqual(refused[0], "insufficient_funds")
+        self.assertEqual(self.state(), before)
 
 
 if __name__ == "__main__":

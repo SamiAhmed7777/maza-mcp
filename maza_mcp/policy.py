@@ -4,14 +4,20 @@ store, and the ledger both are read from.
 Principles (docs/DESIGN.md, "Safety"):
 
 * Caps are integers in satoshis and live in ONE file, written atomically
-  (temp file + rename, mode 0600). "Atomically" is crash durability, not only
-  visibility: the new body is flushed to the disk before the rename, and the
-  DIRECTORY the rename changed is flushed after it. Without that second flush
-  a crash or a power loss can forget the rename itself and leave the old
-  ledger - or none - in its place, which would lose a reservation or a
-  settlement this process reported as written. A ledger whose directory
-  cannot be flushed is therefore not a written ledger: the same
-  ``state_unwritable`` refusal, and sends stay refused until a write succeeds.
+  (temp file in the same directory + rename, mode 0600). "Atomically" here
+  is the ordering this code asks for, not a durability promise every
+  platform keeps: the new body is fsynced before the rename, and the
+  DIRECTORY the rename changed is fsynced after it. Within one filesystem
+  the rename is atomic, so a reader sees the old ledger or the new one,
+  never a half-written file. What a POWER LOSS leaves depends on the
+  filesystem: on a POSIX filesystem that honours fsync, the ordering means
+  the new bytes are on the disk before the name is, but this code cannot
+  guarantee that outcome on filesystems that do not honour fsync (some
+  network and copy-on-write filesystems), nor where rename is not atomic -
+  and it does not claim to. A flush that fails, of the file or of the
+  directory, is reported as a write that failed: the same
+  ``state_unwritable`` refusal, and sends stay refused until a write
+  succeeds.
 * Nothing is spent without the policy saying yes. A corrupt or unreadable
   state file fails CLOSED for sends (``state_unreadable``) - the caps
   cannot be evaluated, so no payment goes out - while reads still work.
@@ -19,7 +25,12 @@ Principles (docs/DESIGN.md, "Safety"):
   then restart the server.
 * An idempotency key replays the RECORDED result instead of sending
   again; the same key with different parameters is a conflict, never a
-  second payment. Keys expire after 24 h.
+  second payment. A key whose outcome is DEFINITE (sent, unknown,
+  failed:<reason>) expires after 24 h. A ``pending`` record - reserved,
+  never settled - does not expire: the payment may have left the wallet
+  with its settlement lost, so the record is kept until ``settle``
+  reconciles it, and the key is answered (``unknown_outcome``) rather than
+  forgotten. Forgetting it would let the same key pay a second time.
 * The UTC day is the ledger's day (it is what the file records), so the
   reset moment is explicit rather than a timezone surprise.
 * A consumed preview token is remembered by its sha256 (never the token),
@@ -102,14 +113,16 @@ def _entry_records_are_sound(entries):
 
 
 def _sync_directory(directory):
-    """Flush ``directory`` to the disk, so a rename made in it survives a crash.
+    """Flush ``directory`` to the disk, so a rename made in it is ordered before this returns.
 
-    The rename that publishes the ledger is a change to the directory, not to a file: until the
-    directory itself is flushed, a crash or a power loss can forget the rename and leave the old
-    file - or no file - in its place, and a reservation the process reported as written is gone.
-    Raises the ``OSError`` that stopped it; a close that fails too does not replace that first
-    cause, and a platform where a directory cannot be flushed at all (``os.open`` or ``os.fsync``
-    refusing) is a failure like any other: a ledger that cannot be made durable is not written.
+    The rename that publishes the ledger is a change to the directory, not to a file: fsyncing
+    the directory is what asks the filesystem to record it, and without it a later crash can
+    leave the old file - or no file - in its place. This is an ORDERING request, not a proof of
+    durability: a filesystem that does not honour fsync, or a power loss before the disk reports
+    the write, is outside what this call can establish. Raises the ``OSError`` that stopped it; a
+    close that fails too does not replace that first cause, and a platform where a directory
+    cannot be flushed at all (``os.open`` or ``os.fsync`` refusing) is a failure like any other:
+    a ledger whose rename could not be ordered to the disk is not reported as written.
     """
     descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     failure = None
@@ -152,6 +165,7 @@ class SpendPolicy:
         self._state = _empty_state()
         self.load_error = None
         self.write_error = None
+        self._last_write_published = False
         self._load()
 
     # -- storage ---------------------------------------------------------
@@ -199,6 +213,9 @@ class SpendPolicy:
     def _save_locked(self):
         if not self._persist or not self._path:
             return
+        # Whether the rename went through: a failure AFTER it (the directory's flush) leaves the
+        # new body on the disk, so a caller rolling its change back has to write the old one again.
+        self._last_write_published = False
         try:
             os.makedirs(self.state_dir, mode=0o700, exist_ok=True)
             fd, tmp = tempfile.mkstemp(prefix=".state-", dir=self.state_dir)
@@ -209,6 +226,7 @@ class SpendPolicy:
                     os.fsync(handle.fileno())
                 os.chmod(tmp, 0o600)
                 os.replace(tmp, self._path)
+                self._last_write_published = True
                 # The rename is a change to the directory: until the directory is flushed, a crash can
                 # forget it and leave the old ledger - or none - in place. A flush that fails here is a
                 # write that failed: the file is in place, but the ledger is not known to have survived,
@@ -232,7 +250,12 @@ class SpendPolicy:
     def _prune_locked(self, now):
         cutoff = now - IDEMPOTENCY_TTL_S
         for key, entry in list(self._state["idempotency"].items()):
-            if isinstance(entry, dict) and entry.get("ts", 0) < cutoff:
+            # A pending record has no outcome yet: the payment it reserved may have left the wallet
+            # with its settlement lost, and forgetting the key would let a retry pay a second time.
+            # Only a DEFINITE outcome (sent, unknown, failed:<reason>) expires; a pending record is
+            # reconciled by settle(), never dropped.
+            if (isinstance(entry, dict) and entry.get("result") != "pending"
+                    and entry.get("ts", 0) < cutoff):
                 del self._state["idempotency"][key]
         self._prune_tokens_locked(now)
 
@@ -304,7 +327,12 @@ class SpendPolicy:
         }
 
     def check(self, sats):
-        """Raise PolicyError unless ``sats`` may be sent right now."""
+        """Raise PolicyError unless ``sats`` may be sent right now.
+
+        This is the PREVIEW check: it answers whether a payment would pass. The admission that
+        matters is ``reserve``'s, which repeats these rules and writes the reservation as one step
+        under one lock, because between this call and a reservation another caller can take the room.
+        """
         if self.load_error:
             raise PolicyError("state_unreadable", "The spend ledger could not be read (%s); sends are refused until "
                                "the state file is fixed or moved aside and the server is restarted."
@@ -322,11 +350,18 @@ class SpendPolicy:
             raise PolicyError("invalid_amount", "amount must be a positive integer number of satoshis")
         if sats > MAX_MONEY_SATS:
             raise PolicyError("invalid_amount", "amount exceeds the maximum money supply")
+        with self._lock:
+            self._caps_locked(sats, self._clock())
+
+    def _caps_locked(self, sats, now):
+        """The cap rules, read under the SAME lock that writes a reservation.
+
+        One step with the write is the point: the day's total and the reservation cannot be updated
+        by two callers who each passed a separate check, so two payments cannot both pass the cap.
+        """
         if not self.max_send_sats or not self.max_daily_sats:
             raise PolicyError("send_disabled", "Spending is not configured on this server (no caps set).")
-        now = self._clock()
-        with self._lock:
-            spent, _txs = self._spent_locked(now)
+        spent, _txs = self._spent_locked(now)
         if sats > self.max_send_sats:
             raise PolicyError("cap_exceeded", "This payment is above the per-transaction cap on this server.",
                               amount_maza=from_sats(sats), max_send_maza=from_sats(self.max_send_sats))
@@ -337,15 +372,47 @@ class SpendPolicy:
                               remaining_today_maza=from_sats(max(0, self.max_daily_sats - spent)))
 
     # -- two-phase send: reserve BEFORE the wallet is touched -----------------
-    def reserve(self, key, fingerprint, to_address, sats):
+    def reserve(self, key, fingerprint, to_address, sats, enforce_caps=None):
         """Persist a ``pending`` entry BEFORE anything leaves the wallet, so a
         crash or a timeout mid-send can never turn a retry into a second
         payment. Fails closed: if the entry cannot be written, nothing is
         sent, and the reservation is forgotten again so that the key does not
-        read, later, as an attempt whose outcome is unknown."""
+        read, later, as an attempt whose outcome is unknown.
+
+        ADMISSION IS ONE STEP: the cap rules and the reservation are read and
+        written under one lock, so two callers that both passed ``check()``
+        cannot both reserve the same room under the cap. ``enforce_caps``
+        defaults to "this policy has caps"; an uncapped (simulated) policy
+        reserves without them, as its money is not real.
+
+        A key that already holds a ``pending`` record is REFUSED rather than
+        overwritten: that record is an attempt whose outcome nobody knows, and
+        the same key must not become a second payment. A settled key is refused
+        for the same reason (a replay is answered by the caller, not reserved).
+        """
         now = self._clock()
         with self._lock:
             previous = self._state["idempotency"].get(key)
+            if isinstance(previous, dict):
+                state = previous.get("result")
+                if state == "pending":
+                    raise PolicyError(
+                        "unknown_outcome",
+                        "An earlier reservation with this idempotency_key was never settled, so it is unknown "
+                        "whether that payment left. Look for it before doing anything else; a retry must use a "
+                        "NEW idempotency_key.")
+                if state in ("sent", "unknown"):
+                    raise PolicyError(
+                        "idempotency_conflict",
+                        "idempotency_key was already used for a payment; a new payment needs a new key.")
+            if enforce_caps is None:
+                enforce_caps = bool(self.max_send_sats or self.max_daily_sats)
+            if enforce_caps:
+                if isinstance(sats, bool) or not isinstance(sats, int) or sats <= 0:
+                    raise PolicyError("invalid_amount", "amount must be a positive integer number of satoshis")
+                if sats > MAX_MONEY_SATS:
+                    raise PolicyError("invalid_amount", "amount exceeds the maximum money supply")
+                self._caps_locked(sats, now)
             self._state["idempotency"][key] = {
                 "ts": now, "fingerprint": fingerprint, "txid": None, "to": to_address,
                 "amount_sats": int(sats), "result": "pending"}
@@ -358,10 +425,24 @@ class SpendPolicy:
                     self._state["idempotency"].pop(key, None)
                 else:
                     self._state["idempotency"][key] = previous
+                # The rollback is written, not only remembered. A directory flush that failed comes
+                # AFTER the rename, so the file on disk may already hold the reservation this call
+                # is refusing; a process that restarts then reads a pending payment that never was.
+                # Writing the restored state again corrects the file when the write can be made
+                # (the usual case: one flush failed, the next succeeds). If it cannot, write_error
+                # stays set - sends stay refused - and the reservation on disk is CHARGED to its
+                # day, which is the conservative direction, not a free payment. Nothing is rewritten
+                # when the rename itself failed: the file was never published, so it holds no
+                # reservation to take back.
+                if self._last_write_published:
+                    self._save_locked()
         if error:
+            still = self.write_error
             raise PolicyError("state_unwritable",
-                              "The spend ledger could not be written (%s); nothing was sent. Sends stay refused "
-                              "until the state directory is writable again." % error)
+                              "The spend ledger could not be written (%s); nothing was sent.%s"
+                              % (error, " Sends stay refused until the state directory is writable again."
+                                 if still else " The ledger has been written back to its previous state, "
+                                               "so nothing of this attempt is on the disk and a retry is safe."))
 
     def settle(self, key, txid, outcome, count, sats=0):
         """Close a reservation: remember the outcome and, when ``count`` is
@@ -384,7 +465,13 @@ class SpendPolicy:
     # -- idempotency -----------------------------------------------------
     def find_idempotent(self, key, fingerprint):
         """The recorded result for ``key``, or None. Raises on key reuse
-        with different parameters."""
+        with different parameters.
+
+        A DEFINITE record past its 24 h TTL is forgotten here (the key is free
+        again). A ``pending`` record is never forgotten: it is returned, so the
+        caller answers ``unknown_outcome`` and looks for the payment, because
+        that payment may have left the wallet with its settlement lost.
+        """
         if self.load_error:
             raise PolicyError("state_unreadable", "The spend ledger could not be read (%s)." % self.load_error)
         now = self._clock()
@@ -392,7 +479,7 @@ class SpendPolicy:
             entry = self._state["idempotency"].get(key)
             if not isinstance(entry, dict):
                 return None
-            if entry.get("ts", 0) < now - IDEMPOTENCY_TTL_S:
+            if entry.get("result") != "pending" and entry.get("ts", 0) < now - IDEMPOTENCY_TTL_S:
                 del self._state["idempotency"][key]
                 self._save_locked()
                 return None

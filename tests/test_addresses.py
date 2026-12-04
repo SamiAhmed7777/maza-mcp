@@ -39,7 +39,7 @@ BIP173_BC_V0_20_UPPER = "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4"
 # strings are given as they were produced.
 MAZA_V0_20 = "maza1qw508d6qejxtdg4y5r3zarvary0c5xw7kz8c4up"
 MAZA_V0_32 = "maza1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qv4tgt6"
-MAZA_V1_20 = "maza1pw508d6qejxtdg4y5r3zarvary0c5xw7kfe0732"
+MAZA_V1_20 = "maza1pw508d6qejxtdg4y5r3zarvary0c5xw7ku9lj5g"  # BIP-350 (Bech32m): v1 is not Bech32
 TMAZA_V0_20 = "tmaza1qw508d6qejxtdg4y5r3zarvary0c5xw7k6u22km"
 TMAZA_V0_32 = "tmaza1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qn5ltv3"
 RMAZA_V0_20 = "rmaza1qw508d6qejxtdg4y5r3zarvary0c5xw7kypxf6n"
@@ -92,8 +92,9 @@ class Bech32Tests(unittest.TestCase):
 
     @staticmethod
     def _program_of(version, length):
-        """Encode (version, a program of ``length`` zero bytes) with the
-        BIP-173 reference checksum so that only the length can be at fault."""
+        """Encode (version, a program of ``length`` zero bytes) with the checksum its version
+        requires - BIP-173 Bech32 for v0, BIP-350 Bech32m for v1..16 - so that only the length
+        can be at fault."""
         charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 
         def polymod(values):
@@ -118,7 +119,7 @@ class Bech32Tests(unittest.TestCase):
             data.append((acc << (5 - bits)) & 31)
         hrp = "maza"
         expanded = [ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp]
-        check = polymod(expanded + data + [0] * 6) ^ 1
+        check = polymod(expanded + data + [0] * 6) ^ (1 if version == 0 else 0x2BC830A3)
         checksum = [(check >> 5 * (5 - i)) & 31 for i in range(6)]
         return hrp + "1" + "".join(charset[d] for d in data + checksum)
 
@@ -206,6 +207,109 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(
             addresses.base58check_decode(addresses.demo_address("unit-test", "main"))[1],
             hashlib.sha256(b"maza-mcp-demo:unit-test").digest()[:20])
+
+
+
+
+# --- BIP-350: witness v1..v16 are Bech32m, v0 is Bech32 ---------------------------
+_BECH32M_CONST = 0x2BC830A3
+
+
+def _bech32_polymod(values):
+    generators = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+    chk = 1
+    for value in values:
+        top = chk >> 25
+        chk = ((chk & 0x1FFFFFF) << 5) ^ value
+        for i in range(5):
+            if (top >> i) & 1:
+                chk ^= generators[i]
+    return chk
+
+
+def _hrp_expand(hrp):
+    return [ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp]
+
+
+def _convertbits(data, frombits, tobits, pad=True):
+    acc, bits, out = 0, 0, []
+    maxv = (1 << tobits) - 1
+    for value in data:
+        acc = (acc << frombits) | value
+        bits += frombits
+        while bits >= tobits:
+            bits -= tobits
+            out.append((acc >> bits) & maxv)
+    if pad and bits:
+        out.append((acc << (tobits - bits)) & maxv)
+    return out
+
+
+def encode_witness(hrp, version, program, const):
+    data = [version] + _convertbits(program, 8, 5)
+    values = _hrp_expand(hrp) + data + [0, 0, 0, 0, 0, 0]
+    polymod = _bech32_polymod(values) ^ const
+    checksum = [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
+    charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+    return hrp + "1" + "".join(charset[d] for d in data + checksum)
+
+
+class Bech32mTests(unittest.TestCase):
+    """BIP-350: a witness version 1..16 address uses the Bech32m checksum, and v0 uses Bech32."""
+
+    def test_a_version_one_address_with_bech32m_is_valid(self):
+        text = encode_witness("maza", 1, bytes(range(32)), _BECH32M_CONST)
+        report = addresses.inspect(text)
+        self.assertTrue(report["valid"], report)
+        self.assertEqual(report["witness_version"], 1)
+
+    def test_a_version_one_address_with_the_legacy_bech32_checksum_is_refused(self):
+        text = encode_witness("maza", 1, bytes(range(32)), 1)
+        self.assertFalse(addresses.inspect(text)["valid"])
+
+    def test_a_version_zero_address_with_bech32m_is_refused(self):
+        text = encode_witness("maza", 0, bytes(range(20)), _BECH32M_CONST)
+        self.assertFalse(addresses.inspect(text)["valid"])
+
+
+class AcceptanceRuleTests(unittest.TestCase):
+    """Which prefixes and encodings are ACCEPTED, one rule at a time.
+
+    The refusals live in test_address_failures.py; this class states the acceptance side
+    directly: each of the three bech32 prefixes decodes only its own strings, and the witness
+    version alone decides which checksum an address must carry (BIP-173 for v0, BIP-350 for
+    v1..16). Nothing here is implied by a rejection elsewhere.
+    """
+
+    def test_each_bech32_prefix_accepts_its_own_string_and_no_other_prefix_does(self):
+        table = [("maza", MAZA_V0_20, "main"), ("tmaza", TMAZA_V0_20, "test"), ("rmaza", RMAZA_V0_20, "regtest")]
+        for hrp, text, network in table:
+            version, program = addresses.decode_segwit_address(hrp, text)
+            self.assertEqual((version, bytes(program)), (0, PROGRAM_20), hrp)
+            report = addresses.inspect(text)
+            self.assertEqual((report["valid"], report["kind"], report["network"], report["witness_version"]),
+                             (True, "bech32", network, 0), hrp)
+            for other, _, _ in table:
+                if other != hrp:
+                    self.assertIsNone(addresses.decode_segwit_address(other, text), (hrp, other))
+
+    def test_the_witness_version_alone_decides_the_checksum(self):
+        # v0 must carry Bech32 and v1+ must carry Bech32m; each is accepted only under its own
+        self.assertIsNotNone(addresses.bech32_decode(MAZA_V0_20, addresses._BECH32_CONST))
+        self.assertIsNone(addresses.bech32_decode(MAZA_V0_20, addresses._BECH32M_CONST))
+        self.assertIsNone(addresses.bech32_decode(MAZA_V1_20, addresses._BECH32_CONST))
+        self.assertIsNotNone(addresses.bech32_decode(MAZA_V1_20, addresses._BECH32M_CONST))
+
+    def test_the_last_witness_version_a_bech32m_program_may_carry_is_accepted(self):
+        # versions 1..16 are accepted, with a program of 2..40 bytes; 16 and 40 are the edges
+        text = Bech32Tests._program_of(16, 40)
+        version, program = addresses.decode_segwit_address("maza", text)
+        self.assertEqual((version, bytes(program)), (16, bytes(40)))
+        self.assertTrue(addresses.inspect(text)["valid"])
+
+    def test_a_program_of_the_smallest_accepted_length_is_accepted(self):
+        text = Bech32Tests._program_of(1, 2)
+        self.assertEqual(addresses.decode_segwit_address("maza", text), (1, [0, 0]))
 
 
 if __name__ == "__main__":

@@ -33,6 +33,7 @@ from .backends import ADMIN, PROOF, READ, SEARCH, SPEND, WALLET
 
 CATEGORY_ORDER = ("info", "convert", "read", "search", "proof", "verify", "wallet", "spend", "broadcast", "limits",
                   "admin", "demo")
+CAPABILITIES = frozenset((READ, SEARCH, PROOF, WALLET, SPEND, ADMIN))
 
 
 class ToolSpec:
@@ -93,18 +94,28 @@ def tool(name, category, title, description, input_schema, read_only=True, destr
 
 
 def capabilities(backend, config):
-    """What the configured backends can do. Probing the daemon must never
-    take the tool list down: if the probe fails, fall back to what the
-    configuration implies."""
+    """What the backend CONFIRMED it can do, and nothing when it could not say.
+
+    The probe is remote data like any other: a failure (a node that is not up yet, a timeout) or an
+    answer that is not a collection of the capability names this server knows confirms nothing. The
+    registry then fails CLOSED - the tools that need a capability are not listed, because a guessed
+    capability lists a tool an agent will call on a node that never said it could serve it. ``config``
+    is accepted for the callers' sake and is no longer read: the configuration is not evidence.
+    """
     try:
-        return set(backend.capabilities())
+        reported = backend.capabilities()
     except Exception:
-        fallback = set()
-        if config.rpc_url and config.mode in ("auto", "rpc"):
-            fallback |= {READ, WALLET, SPEND, ADMIN, SEARCH, PROOF}
-        if config.indexer_url and config.mode in ("auto", "indexer"):
-            fallback |= {READ, SEARCH, PROOF}
-        return fallback
+        return set()
+    if isinstance(reported, (str, bytes)) or not isinstance(reported, (set, frozenset, list, tuple)):
+        return set()
+    confirmed = set()
+    for name in reported:
+        # One name this server does not know makes the WHOLE answer untrustworthy: a probe that
+        # answered something malformed has not been understood, so it confirms nothing.
+        if not isinstance(name, str) or name not in CAPABILITIES:
+            return set()
+        confirmed.add(name)
+    return confirmed
 
 
 def enabled_names(config, backend):

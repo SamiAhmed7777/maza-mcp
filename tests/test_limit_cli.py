@@ -27,6 +27,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -289,6 +290,8 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(out, "")
         self.assertIn("could not be written", err)
+        # the operator has to be told WHICH path could not be written: a bare errno does not say
+        self.assertIn(blocked, err)
 
     def test_an_unknown_option_is_a_usage_error(self):
         code, out, err = self.change("--send", "5")
@@ -357,6 +360,59 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("warning: ") and "limits" in line for line in err.splitlines()), err)
         self.assertEqual(resolve.call_args_list, [])
         self.assertEqual([thread.name for thread in set(threading.enumerate()) - before if thread.is_alive()], [])
+
+
+class RealProcessTests(unittest.TestCase):
+    """The command line as a person runs it: a separate process, `python -m maza_mcp limit`.
+
+    Everything else in this module calls ``cli.main`` in this process, which cannot prove the
+    package's entry point (``__main__``), argument parsing, exit codes or file permissions work
+    from a shell. These tests start the real command line and read what it left behind.
+    """
+
+    def run_process(self, arguments, environment=None):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("MAZA_MCP_")}
+        env.update({"PYTHONPATH": ROOT, "PYTHONDONTWRITEBYTECODE": "1"})
+        env.update(environment or {})
+        return subprocess.run([sys.executable, "-B", "-m", "maza_mcp"] + list(arguments),
+                              cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+
+    def test_the_real_command_line_writes_the_pair_and_exits_zero(self):
+        directory = state_dir()
+        path = os.path.join(directory, limits.LIMITS_FILENAME)
+        done = self.run_process(["limit", "--state-dir", directory, "--send-usd", "5", "--daily-usd", "20"])
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertIn("Spend limits changed", done.stdout)
+        self.assertEqual(stored(path), {"version": 1, "currency": "usd", "max_send": "5.00000000",
+                                        "max_daily": "20.00000000", "updated": stored(path)["updated"]})
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_the_real_command_line_shows_the_stored_pair(self):
+        directory = state_dir()
+        limits.write(os.path.join(directory, limits.LIMITS_FILENAME), "usd", "5", "20", now=1_790_000_000)
+        done = self.run_process(["limit", "--state-dir", directory])
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertIn("per payment $5.00", done.stdout)
+        self.assertIn("per day $20.00", done.stdout)
+
+    def test_the_real_command_line_refuses_a_day_below_the_payment_and_writes_nothing(self):
+        directory = state_dir()
+        done = self.run_process(["limit", "--state-dir", directory, "--send-usd", "20", "--daily-usd", "5"])
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("at least the payment", done.stderr)
+        self.assertEqual(os.listdir(directory), [])
+
+    def test_the_real_command_line_without_a_state_dir_exits_two(self):
+        done = self.run_process(["limit"])
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("--state-dir", done.stderr)
+
+    def test_the_real_command_line_takes_the_state_dir_from_the_environment(self):
+        directory = state_dir()
+        done = self.run_process(["limit", "--send-maza", "5", "--daily-maza", "20"],
+                                environment={"MAZA_MCP_STATE_DIR": directory})
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertEqual(stored(os.path.join(directory, limits.LIMITS_FILENAME))["currency"], "maza")
 
 
 if __name__ == "__main__":

@@ -421,13 +421,20 @@ class SignedTransactionIdentityTests(unittest.TestCase):
         self.assertIn("nothing was sent", exc.message)
 
     def test_outputs_substituted_for_records_of_the_same_size_are_refused(self):
-        self.refused(signed_tx(1, 2, payload=varint(2) + distinct_outputs(2)))
+        # Same size, different bytes: a comparison that measured only lengths would pass this.
+        exc = self.refused(signed_tx(1, 2, payload=varint(2) + distinct_outputs(2)))
+        self.assertEqual(exc.reason, "send_aborted")
+        self.assertIn("nothing was sent", exc.message)
 
     def test_a_sequence_number_the_build_did_not_write_is_refused(self):
-        self.refused(signed_tx(1, 2, sequence=b"\x01\x00\x00\x00"))
+        exc = self.refused(signed_tx(1, 2, sequence=b"\x01\x00\x00\x00"))
+        self.assertEqual(exc.reason, "send_aborted")
+        self.assertIn("nothing was sent", exc.message)
 
     def test_a_locktime_the_build_did_not_write_is_refused(self):
-        self.refused(signed_tx(1, 2, locktime=0))
+        exc = self.refused(signed_tx(1, 2, locktime=0))
+        self.assertEqual(exc.reason, "send_aborted")
+        self.assertIn("nothing was sent", exc.message)
 
     def test_a_compact_size_written_where_a_single_byte_would_do_is_refused(self):
         # The input count in three bytes instead of one: the daemon's own ReadCompactSize refuses
