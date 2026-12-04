@@ -697,7 +697,8 @@ Counts as of 2026-12-04 (UTC), from the test loader on this tree.
 - Verified on the live mainnet node, and named here so that what it covers is
   read exactly: the restricted spend path (`listunspent` → `createrawtransaction` →
   `signrawtransaction` → `sendrawtransaction`) has now run against the live chain on
-  these bytes, building and signing its own transaction from one named address's
+  the 0.1.1 bytes (this release's 0.1.2 bytes run read-only; see
+  `docs/evidence-candidate/`), building and signing its own transaction from one named address's
   coin — `sendtoaddress` was never called on that path — and its record is in
   `docs/evidence-restricted/`. A scratch daemon still cannot mine, so it holds no
   coins to spend; the payments above went through the wallet path and the

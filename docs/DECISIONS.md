@@ -83,10 +83,12 @@ Four real mainnet payments have been made: one on 2026-11-29 and three on
 operator's own wallet. The third was made with the dollar limits in force, so
 it is the first real money that has moved under a dollar limit; its replay was
 answered from the ledger and an over-cap amount was refused before anything
-was built, signed or relayed. The fourth was made by the bytes this release
-publishes: the production package of that tree — the code that moves the money
-— is byte-identical to the production package of the tree that made it, and
-the redacted record ships in `docs/evidence-live/`.
+was built, signed or relayed. The fourth was made by the 0.1.1 bytes this release
+publishes: the production package of that tree — the code that moves the money — is
+byte-identical to the production package of the tree that made it, and the redacted
+record ships in `docs/evidence-live/`. This release is 0.1.2 and changes one line of it,
+the version constant (`git diff v0.1.1 v0.1.2 -- maza_mcp/ tests/` shows
+`1 1 maza_mcp/__init__.py` and nothing else).
 
 Two more mainnet transactions followed on 2026-12-04, authorised separately to
 exercise the two paths the earlier evidence left unexercised: the restricted-coin
@@ -143,9 +145,11 @@ deliverables, and this is what each means concretely:
   dollar caps in force — its replay answered from the ledger and an over-cap
   amount refused before anything was built, signed or relayed, and the node's
   own journal showing exactly one relay for it (that run was outside the
-  recording tap, so no per-method count is claimed). That payment was made BY THESE BYTES:
-  the production package of this release is byte-identical to the production
-  package that made it, and the redacted record ships in
+  recording tap, so no per-method count is claimed). That payment was made by the 0.1.1
+  bytes, and this release differs from them inside `maza_mcp/` and `tests/` by exactly one line —
+  the version constant — so every module that moves money is byte-identical
+  (`git diff v0.1.1 v0.1.2 -- maza_mcp/ tests/`, carried in full in `docs/evidence-candidate/05-diff-from-the-payment-bytes.md`). The redacted
+  record ships in
   `docs/evidence-live/`. `docs/evidence-smoke/` carries the same bytes running
   live against the mainnet node as a read-only check, and `docs/evidence/`
   carries the earlier payment's record.
@@ -163,7 +167,9 @@ live paths are exercised where this host can exercise them (a spawned testnet
 daemon, a real indexer with a locally re-verified proof, and the live mainnet
 node itself), and what has not been proven is named rather than implied.
 
-Real money has now moved under a dollar limit, on this release's own bytes:
+Real money has now moved under a dollar limit, on the 0.1.1 bytes this release differs from by one
+line (the version constant — this release's 0.1.2 bytes were run read-only, see
+`docs/evidence-candidate/`):
 0.1 MAZA (10,000,000 sats) from the operator's own mainnet
 node wallet to a fresh address of that same wallet, authorised by the
 operator, so only the fee was lost. The idempotency key was replayed and
@@ -186,10 +192,13 @@ supports, rather than left wider than the evidence. This release's claim is:
   indexer; the guarded send moves money on mainnet under dollar-denominated caps; the
   preview/confirm binding, the payee allowlist, the idempotency ledger and the audit
   trail all hold on the bytes that shipped. One real mainnet payment of 0.1 MAZA was
-  made by these bytes, with the dollar caps in force, and the shipped bytes were also
-  read against the live mainnet chain, with zero spend and zero relay.
+  made by the 0.1.1 bytes, with the dollar caps in force; the 0.1.2 bytes this release
+  ships were run against the live mainnet chain read-only — zero spend, zero relay — and
+  that session is `docs/evidence-candidate/`.
 - **Named, not implied.** Every mainnet path this release claims has now been exercised
-  against a live mainnet node. The restricted-coin spend path built, signed and broadcast
+  against a live mainnet node — the two spend paths by the 0.1.1 bytes, and the 0.1.2 bytes
+  this release ships read-only (`docs/evidence-candidate/`). The restricted-coin spend path
+  built, signed and broadcast
   a transaction from one named address's coin — `sendtoaddress` was never called — and
   the relay path (`broadcast_tx`) relayed a transaction signed outside the server, after
   refusing one whose payee was off the list. Both moved real mainnet MAZA to a fresh

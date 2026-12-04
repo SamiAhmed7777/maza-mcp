@@ -1,13 +1,13 @@
 # every file in this bundle (sha256, bytes), sorted by path
 # bundle digest = sha256 of these rows as '<sha256>  <name>' joined by newlines with a
 # trailing newline, over every file except manifest.txt and SHA256SUMS:
-# 749bd9ae7d02f88db431f7c8b62e455c964ba7421de80f35e68e98fef38502b5
+# 8f5f69fd95104088bffab0a0327e4b1a5261a3274332dc492e489034729edb55
 
 852a9b1279de779b90b2aca51ef60c0959b454fb51dfddc9e930457b93422994  01-preconditions.md        1866 bytes
 c04570baa66aca27bec42aa091f4a7d5975995d6557b7cff18f291b344cd5484  02-server-run.md           3833 bytes
 fbe1461edbd62d77a0f4e2a026881fb9b8855b4e7dcad27e633f6f12c4b6c760  03-payment.md              7271 bytes
-1ca3394b18d0a133bf4fa51d9c0eab96ac56478efa3660f153257f8fe7347188  04-transcript.md          39550 bytes
+1ca3394b18d0a133bf4fa51d9c0eab96ac56478efa3660f153257f8fe7347188  04-transcript.md           39550 bytes
 fa72cf1af6e09e9e39ed640000af40c5b0da013bb77326cbb638afc38b574aef  05-interlock.md            4585 bytes
-dabedeb594ceefb01151bf05b17d58e541611a09e1954699ec577db0f7a03ddf  06-tree-identity.md        2392 bytes
+1080040a517d54c5bfe624e8db5a9724495d81b00030487f3bdfee79d8c897a1  06-tree-identity.md        3231 bytes
 14f8027f13ae5aeff159834f8d7e8a63bcf3f99c82b73c8473c8fbd733665fec  07-not-proven.md           1884 bytes
 4fcd5c102eda7859675973a9fb68954f7397dc73424e175ae9367ee1c353a95d  README.md                  3744 bytes

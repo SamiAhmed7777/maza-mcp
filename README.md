@@ -310,22 +310,31 @@ are not echoed: status, logs and errors carry redacted or hashed forms only.
   indexer; the guarded send moves money on mainnet under dollar-denominated caps that the
   user sets and can adjust while it runs; preview-then-confirm binding, the payee
   allowlist, the idempotency ledger and the audit trail all hold on the bytes that ship.
-  A real mainnet payment of 0.1 MAZA was made by these bytes with the dollar caps in
+  A real mainnet payment of 0.1 MAZA was made by the 0.1.1 bytes — the version this
+  release differs from by one line, the version constant — with the dollar caps in
   force: the fee was the only cost, the idempotency key replayed without a second
   payment, an over-cap amount was refused before anything was built, signed or relayed,
   and the node's own journal shows exactly one relay for it (the payment ran outside the
-  recording tap, so its per-method counts are not asserted anywhere). The production package that made that
-  payment is byte-identical to the production package that ships. `docs/evidence-live/`
-  carries the redacted record; `docs/evidence-smoke/` carries these bytes running live
-  against the mainnet node. The evidence is redacted on purpose: every identifier in it
+  recording tap, so its per-method counts are not asserted anywhere). The payment was made by the
+  0.1.1 production package (94 files, sha256 8469cdec…). This release is 0.1.2 and differs from it
+  inside `maza_mcp/` and `tests/` by exactly one line, the version constant; that whole diff is
+  carried in the tree at `docs/evidence-candidate/05-diff-from-the-payment-bytes.md`, so every
+  module that moves money is byte-identical to the one that did, and a reader can check it without
+  any git history. `docs/evidence-live/`
+  carries the redacted record; `docs/evidence-smoke/` carries the 0.1.1 bytes running live
+  against the mainnet node, read-only. The evidence is redacted on purpose: every identifier in it
   is a sha256 commitment, and the preimages — addresses and transaction ids — are held
-  privately by the operator, because publishing them would disclose his wallet. So a
+  privately by the operator, because publishing them would disclose his wallet. The candidate
+  bytes themselves have also been run against the mainnet node — read-only, with the tap allowing
+  no spend method at all — and that session is `docs/evidence-candidate/`. So a
   reader can re-run everything that needs no preimage (the suite, the documentation
   checker, every evidence checksum, and the read-only mainnet checks) but cannot
   independently re-derive the transactions themselves; the commitments are the receipt,
   and the operator can produce the preimages on request.
 - **Named, not implied.** Every mainnet path this release claims has now been exercised
-  against a live mainnet node. The restricted-coin spend path built, signed and broadcast
+  against a live mainnet node — the two spend paths by the 0.1.1 bytes, and the 0.1.2 bytes
+  this release ships read-only (`docs/evidence-candidate/`). The restricted-coin spend path
+  built, signed and broadcast
   a transaction from one named address's coin — `sendtoaddress` was never called — and
   the relay path (`broadcast_tx`) relayed a transaction signed outside the server, after
   refusing one whose payee was off the list. Both moved real mainnet MAZA to a fresh
@@ -383,6 +392,14 @@ MAZAMCP_TEST_MAZAD=/path/to/mazad python -m unittest tests.test_live_daemon -v
 MAZAMCP_TEST_INDEXER=https://your-indexer.example/indexer \
     python -m unittest tests.test_live_indexer -v
 ```
+
+`examples/README.md` is the first-run checklist: install, prove the server on the simulated
+chain with `maza-mcp selftest`, point it at your node, choose a state directory, and — only if
+the agent may spend — set the payee list and the dollar limits. The cashier template spells its
+placeholders `REPLACE_WITH_...` and will not start until you fill them in.
+`tools/verify_offline.py` runs every check that needs no node, no network and no writable
+temporary directory — syntax, the version, every evidence checksum, the documentation figures
+and the money arithmetic — and prints one verdict line.
 
 `examples/sdk_client.py` is the bespoke-agent example and needs nothing
 beyond Python 3.10 — no third-party package. It uses the official `mcp` SDK
@@ -447,9 +464,11 @@ Four real mainnet payments have been made: one on 2026-11-29, and three on
 fee only. The second exercised the repaired send path, the replay and the cap
 refusal on that earlier tree; the third exercised the same three paths with the
 dollar limits in force, which is the first time real money has moved under a
-dollar limit; and the fourth was made by the bytes this release publishes, so
-the money path that ran is the money path that ships — the production package
-of this tree is byte-identical to the one that made it. The redacted records:
+dollar limit; and the fourth was made by the 0.1.1 bytes this release publishes, so
+the money path that ran is the money path that ships — this release differs from the
+production package that made the payment by one line, the version constant, and in nothing
+else (`git diff v0.1.1 v0.1.2 -- maza_mcp/ tests/`, carried in full in `docs/evidence-candidate/05-diff-from-the-payment-bytes.md`).
+The redacted records:
 the release payment's is in `docs/evidence-live/`, the earlier payments' in
 `docs/evidence/` — `(cd docs/evidence && sha256sum -c SHA256SUMS)` verifies it —
 and they name no address, no transaction id and no credential.

@@ -9,8 +9,11 @@ round named beside them; the tests themselves are the authority.
 
 Four real mainnet payments have been made, all 0.1 MAZA and fee only, each to
 a fresh address of the operator's own wallet: one on 2026-11-29, and three on
-2026-12-03. The last of them was made by the bytes this release publishes, so
-the send path that ran is the send path that ships; its redacted record is in
+2026-12-03. The last of them was made by the 0.1.1 bytes this release publishes, and
+0.1.2 differs from those bytes inside `maza_mcp/` and `tests/` by one line — the version
+constant — so the send path that ran is the send path that ships
+(`git diff v0.1.1 v0.1.2 -- maza_mcp/ tests/`, carried in full in `docs/evidence-candidate/05-diff-from-the-payment-bytes.md`). Its redacted
+record is in
 `docs/evidence-live/`. After those four, two further mainnet transactions were
 made on 2026-12-04 to exercise the restricted-coin spend path and the relay
 (`broadcast_tx`): both were fee-only, 0.0001 MAZA to a fresh address of the
@@ -29,6 +32,12 @@ once for the payment and nothing at all for the replay or the refusal. Its
 redacted record is in `docs/evidence/` — `(cd docs/evidence && sha256sum -c
 SHA256SUMS)` verifies it — and it proves one transfer of one amount to one
 address of the operator's own wallet.
+
+The candidate bytes have also been run against the mainnet node, read-only, and that record is
+`docs/evidence-candidate/`: version 0.1.2 reported by the server, chain height 4507521 with
+`ibd: false`, the wallet read at 11495.99860882 MAZA across 18 transactions, 13 node calls and
+every one of them a read — the tap allowed no spend method and the server had no spend tool
+enabled. It proves the shipping bytes work against mainnet; it spends nothing.
 
 The fourth payment is the one this release's evidence carries: made by these
 bytes, under a dollar pair of 0.00015911 USD per payment and per day, converted

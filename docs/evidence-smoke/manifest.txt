@@ -1,10 +1,10 @@
 # every file in this bundle (sha256, bytes), sorted by path
 # bundle digest = sha256 of these rows as '<sha256>  <name>' joined by newlines with a
 # trailing newline, over every file except manifest.txt and SHA256SUMS:
-# e21ed4fc1e246a0994bdf4e62a42bebf5a18a94b84682ce26b970de61e39aede
+# 19c21388ca075baa507932cc63c6dbe4796d83e67929836ff6089b3915168877
 
-e7d0c9ef72db8bfd2ab52dfe829cc23aeb00d0ba0e10dee64a601959b8c00e56  01-live-readonly.md      9000 bytes
-a4056472d7b618b532fc8a7c48279b8362b4ca41a51c81e6f701919715dacb28  02-version.md            2924 bytes
-4bff083d0f7477617edf8de00a6fd2721d79b6316963d787a6829947f55d50a3  03-interlock.md          3015 bytes
-4ab0e038ace3768ad85cffc70447ea4811498aad2fe8be964cec15c7c1aba1b9  04-not-proven.md         3208 bytes
-a44cd0d3db6616a4e58c42288d84fcc3066c21c0a1479dda1526e3cf68644c3d  README.md                5085 bytes
+e7d0c9ef72db8bfd2ab52dfe829cc23aeb00d0ba0e10dee64a601959b8c00e56  01-live-readonly.md        9000 bytes
+a4056472d7b618b532fc8a7c48279b8362b4ca41a51c81e6f701919715dacb28  02-version.md              2924 bytes
+4bff083d0f7477617edf8de00a6fd2721d79b6316963d787a6829947f55d50a3  03-interlock.md            3015 bytes
+dafa83016d4c9a6c02cb67018412bb4ac154f7188dc5057a0a25831b192c412f  04-not-proven.md           3224 bytes
+72c5144c9959c1397d09a6f1a2a7bcf3d974f6f24d194911ca71de6e9a182904  README.md                  5315 bytes

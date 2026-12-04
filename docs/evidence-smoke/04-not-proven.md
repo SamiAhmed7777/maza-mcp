@@ -1,6 +1,7 @@
 # What this bundle does NOT prove
 
-It is a READ-ONLY check against mainnet plus a simulated-chain self-test, both on the final 0.1.1 bytes.
+It is a READ-ONLY check against mainnet plus a simulated-chain self-test, both on the 0.1.1 bytes that
+made the payment.
 It proves, and only proves, these things:
 
 * the final bytes start from the shipping tree and speak MCP (`initialize`, `tools/list`, `tools/call`);

@@ -1,4 +1,12 @@
 {
+  "_READ_THIS_FIRST": "THIS FILE IS A TEMPLATE AND WILL NOT START AS SHIPPED. Five values below are placeholders spelled REPLACE_WITH_... . Fill in every one of them before the first run; the server refuses to start while MAZA_MCP_SPEND_FROM or MAZA_MCP_ALLOW_TO holds anything that is not a valid address on the network you selected. The first-run checklist is examples/README.md.",
+  "_placeholders": [
+    "MAZA_MCP_RPC_URL - the URL of YOUR node's JSON-RPC port (12832 on a default local node)",
+    "MAZA_MCP_RPC_USER and MAZA_MCP_RPC_PASSWORD - YOUR node's RPC credentials, from its maza.conf",
+    "MAZA_MCP_SPEND_FROM - the address(es) this cashier may spend FROM, comma-separated",
+    "MAZA_MCP_ALLOW_TO - the address(es) it may pay, comma-separated; never leave this empty",
+    "MAZA_MCP_STATE_DIR - a writable directory for the ledger and the audit log"
+  ],
   "_comment": "A cashier agent: it may spend, within limits stated in dollars - 1 USD in one transaction and 5 per UTC day here - converted at the MAZA price the live feeds report (MAZA_MCP_PRICE is a switch, on by default on mainnet; set to 0 the server makes no outbound price request and refuses to start with a dollar limit), only from addresses YOU listed in MAZA_MCP_SPEND_FROM, and only TO addresses YOU listed in MAZA_MCP_ALLOW_TO. The payee list is required for real spending: it is the one bound no tool can change, so it is what holds an agent that has been fooled. Name every recipient the cashier may pay, comma-separated; each is checked at startup for validity and for network, and while the list is empty the server refuses every send with the code payee_allowlist_unset. To change the list, edit it here and restart the server - no tool, and so no agent, can widen it. The limits are adjustable while the server runs (the set_spend_limits tool, or: maza-mcp limit --state-dir DIR --send-usd 10 --daily-usd 30); the payee list is not. Every send needs a preview first (MAZA_MCP_CONFIRM_SEND=1) and is recorded only while MAZA_MCP_AUDIT=1. Replace the credentials and the three example addresses before use: the server refuses to start until MAZA_MCP_SPEND_FROM and MAZA_MCP_ALLOW_TO hold valid addresses.",
   "mcpServers": {
     "maza-cashier": {
@@ -9,15 +17,15 @@
       "env": {
         "MAZA_MCP_MODE": "rpc",
         "MAZA_MCP_NETWORK": "main",
-        "MAZA_MCP_RPC_URL": "http://127.0.0.1:12832",
-        "MAZA_MCP_RPC_USER": "your-rpc-user",
-        "MAZA_MCP_RPC_PASSWORD": "your-rpc-password",
+        "MAZA_MCP_RPC_URL": "REPLACE_WITH_RPC_URL",
+        "MAZA_MCP_RPC_USER": "REPLACE_WITH_RPC_USER",
+        "MAZA_MCP_RPC_PASSWORD": "REPLACE_WITH_RPC_PASSWORD",
         "MAZA_MCP_ALLOW_SEND": "1",
         "MAZA_MCP_CONFIRM_SEND": "1",
         "MAZA_MCP_MAX_SEND_USD": "1",
         "MAZA_MCP_MAX_DAILY_USD": "5",
-        "MAZA_MCP_SPEND_FROM": "MYourAddressAllowedToPayFrom1xxxxxxx,MAnotherOneHere111111111111",
-        "MAZA_MCP_ALLOW_TO": "MTheOnlyAddressThisCashierMayPay1111111,MASecondPermittedPayee2222222222222",
+        "MAZA_MCP_SPEND_FROM": "REPLACE_WITH_SPEND_FROM_ADDRESS",
+        "MAZA_MCP_ALLOW_TO": "REPLACE_WITH_ALLOWED_PAYEE_ADDRESS",
         "MAZA_MCP_STATE_DIR": "/var/lib/maza-mcp"
       }
     }

@@ -7,11 +7,11 @@ nothing was relayed on this run.** This run only READS a transaction back; the p
 evidenced separately, in `docs/evidence-live/`, which records one authorised 0.1 MAZA payment made by
 these same bytes with the caps in force.
 
-It answers one blocking finding and one polish note from the release review: the live evidence named
-the 0.1.0 predecessor bytes, not the candidate. This run is on the candidate bytes and shows they start,
-speak the protocol, read the real chain and report their own version as 0.1.1. (The payment on the
-candidate bytes is evidenced in `docs/evidence-live/`; this bundle is the read-only half of the
-picture.)
+It answers one blocking finding and one polish note from the release review: the earlier live evidence
+named the 0.1.0 predecessor bytes rather than the bytes that ship. This run is on the bytes that became
+0.1.1 — the version that made the payment — and shows they start, speak the protocol, read the real
+chain and report their own version as 0.1.1. (The payment on those bytes is evidenced in
+`docs/evidence-live/`; this bundle is the read-only half of the picture.)
 
 ## The binding: the same production package moved the money
 
@@ -19,8 +19,10 @@ The payment recorded in `docs/evidence-live/` was made by these same 0.1.1 bytes
 it reported `{"name": "maza-mcp", "version": "0.1.1", ...}` at `initialize`, and the production package
 (`maza_mcp/` + `tests/`) was measured at 94 files, digest
 `8469cdec95443e77304923461a36920d4e71194125be4763ab9d698c677aa61a`, immediately before the spend — the
-same 94 files and the same digest this release ships. The send path, the caps, the ledger, the
-allowlist and the price rules are therefore the identical bytes that moved real money.
+same 94 files and the same digest that the 0.1.1 release shipped. The 0.1.2 release ships a different
+production-package digest (`834d53ee…`) because its version constant is 0.1.2; that constant is the
+only difference. The send path, the caps, the ledger, the allowlist and the price rules are therefore
+the identical bytes that moved real money.
 
 Commit `ff35c79` is the last commit on the branch and it is the 0.1.0 predecessor: the 0.1.1 work was
 uncommitted in the working tree when the money moved and when this bundle was produced. A diff against
