@@ -202,8 +202,10 @@ supports, rather than left wider than the evidence. This release's claim is:
   second payment and with an over-cap probe refused at the preview — `docs/evidence-live-012/` —
   and were also run read-only against the chain, zero spend, in `docs/evidence-candidate/`.
 - **Named, not implied.** Every mainnet path this release claims has now been exercised
-  against a live mainnet node — the two spend paths by the 0.1.1 bytes, and the 0.1.2 bytes
-  this release ships made a real fee-only payment (`docs/evidence-live-012/`). The restricted-coin
+  against a live mainnet node by the 0.1.2 bytes this release ships: the send path
+  (`docs/evidence-live-012/`), and both remaining spend paths (`docs/evidence-paths-012/` —
+  the restricted-coin spend built and broadcast by the server, and the relay of a transaction
+  signed outside it). The restricted-coin
   spend path
   built, signed and broadcast
   a transaction from one named address's coin — `sendtoaddress` was never called — and

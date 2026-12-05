@@ -8,6 +8,7 @@ recursive-include docs/evidence-live SHA256SUMS manifest.txt
 recursive-include docs/evidence-restricted SHA256SUMS manifest.txt
 recursive-include docs/evidence-candidate SHA256SUMS manifest.txt
 recursive-include docs/evidence-live-012 SHA256SUMS manifest.txt
+recursive-include docs/evidence-paths-012 SHA256SUMS manifest.txt
 recursive-include examples *
 recursive-include tests *.py *.json
 recursive-include tools *.py

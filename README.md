@@ -308,18 +308,17 @@ are not echoed: status, logs and errors carry redacted or hashed forms only.
 | **the send path, wallet-default** | **these bytes (0.1.2)** — 0.1 MAZA, fee **1,660 sats**, the idempotency key replayed to the same transaction, an over-cap amount refused at the preview | `docs/evidence-live-012/` |
 | reads: chain, wallet, block, merkle proof | **these bytes (0.1.2)**, read-only, 13 node calls and every one a read | `docs/evidence-candidate/` |
 | the send path under the **dollar** caps | the 0.1.1 bytes, one version constant away — fee 1,657 sats | `docs/evidence-live/` |
-| the **restricted-coin** spend path | the 0.1.1 bytes, one version constant away — `sendtoaddress` never called | `docs/evidence-restricted/` |
-| the **relay** path (`broadcast_tx`) | the 0.1.1 bytes, one version constant away — a transaction signed outside the server | `docs/evidence-restricted/` |
+| the **restricted-coin** spend path | **these bytes (0.1.2)** — built and broadcast from one permitted address, `sendtoaddress` never called, replayed to the same transaction | `docs/evidence-paths-012/` |
+| the **relay** path (`broadcast_tx`) | **these bytes (0.1.2)** — a transaction signed outside the server, relayed after an off-list payee was refused | `docs/evidence-paths-012/` |
 
-**What "completely done" means here, and what it does not.** Every tool the registry lists is
-implemented and covered by tests that were seen to fail first; the offline suite is green
-(discovery, every module by dotted name, every module alone); the send path and the reads are
-proven on the exact bytes this release ships. The restricted-coin and relay paths are proven on
-the **0.1.1** bytes, which differ from these by one line — the version constant — and that whole
-diff is carried in the tree at `docs/evidence-candidate/05-diff-from-the-payment-bytes.md`, so a
-reader can check it with no git history: `diff -r` against the public `v0.1.1` tag prints that one
-line and nothing else. **This release does not claim those two paths for 0.1.2 itself.** It claims
-they are the same code, and shows the diff.
+**What "completely done" means here.** Every tool the registry lists is implemented and covered by
+tests that were seen to fail first; the offline suite is green (discovery, every module by dotted
+name, every module alone); and **every mainnet path this release claims has now been run by the
+exact bytes it ships** — the send path, the restricted-coin spend path, the relay path, and the
+reads. The dollar-denominated cap pair is the one thing exercised on the 0.1.1 bytes, which differ
+from these by one line, the version constant, and that whole diff is carried in the tree at
+`docs/evidence-candidate/05-diff-from-the-payment-bytes.md` (`diff -r` against the public `v0.1.1`
+tag prints that one line and nothing else).
 
 **Redaction.** Every identifier in the evidence is a sha256 commitment; the preimages — addresses
 and transaction ids — are held privately by the operator, because publishing them would disclose
