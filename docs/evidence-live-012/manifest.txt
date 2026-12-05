@@ -1,0 +1,11 @@
+# every file in this bundle (sha256, bytes), sorted by path
+# bundle digest = sha256 of these rows as '<sha256>  <name>' joined by newlines with a
+# trailing newline, over every file except manifest.txt and SHA256SUMS:
+# 514ba14d8db69aa054d4464d0bf9cef0c614107a06cbb30ce1891e65c717766d
+
+98c24ed02e16903375b99fe64654d7753de1b7269d2ca26d6151f125a407418c  01-what-this-is.md               1381 bytes
+129569c7995e2a474eb433a3607f3f6087a468e7f816f38ab146abe2f0b49684  02-transcript.md                 53088 bytes
+e67527d50c264df445d64ba3218a7465c2507f1851839817f152d0fadba82fbd  03-interlock.md                  3672 bytes
+2237fef7648b4964c14fcf2ae53cfe53fefa566449b5d8c955c4e62a833cc8bf  04-outcome.md                    1003 bytes
+4c0cf2fbab49ae669a276d7e0093480510768c455bd8779a9b59b96872cbc24b  05-not-proven.md                 993 bytes
+2ee2904de57e5b0ef09b96d05a31059156f435f143a0203c3d890e0e51b5b85a  README.md                        1595 bytes

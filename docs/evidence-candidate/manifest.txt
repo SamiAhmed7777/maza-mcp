@@ -1,11 +1,11 @@
 # every file in this bundle (sha256, bytes), sorted by path
 # bundle digest = sha256 of these rows as '<sha256>  <name>' joined by newlines with a
 # trailing newline, over every file except manifest.txt and SHA256SUMS:
-# 6f86a8b1be550faa99e832e2e41316cb2554e46c2355ea5f73c9752f05ebce45
+# bb3a669b20f2ef4f51279baed9590758b095c11e42e13e3ecdcee62c97cc5457
 
 1c037e18110838f92cc373c58fa45a651b891068f1d14892a678332f90683fef  01-what-this-is.md               1363 bytes
 bab23a5b2c455d74a6951dde4bf65979c92c095407a6e6e609ac7454dc88d950  02-transcript.md                 31089 bytes
 44cf929e77b338e9160d63e13600c66c706f017f0c15acde49812dc28d4e71ac  03-interlock.md                  2317 bytes
-93c139b9013cd70964dcd494212857902a9b39890e91bf73977b67a6eee7ccba  04-not-proven.md                 951 bytes
+5950ae69f2b44b85835286773818a34755f1d631563e3a33a9c9d512ba3b0b68  04-not-proven.md                 920 bytes
 d64da57459b289ae20a439dc08761bf7fc7b2a7cfa9002f4b3a5af02739321fd  05-diff-from-the-payment-bytes.md 2529 bytes
 86273c2eaa082774a94dcaaa6fd36a2244c2b4afb230717bc009996cde9a39e4  README.md                        1594 bytes

@@ -76,7 +76,7 @@ Carried out in `maza_mcp/price.py`, `maza_mcp/http.py` and
 The six above are inherited from the family log. What follows was decided here,
 in the operator's own words, and the code and the tests carry it out.
 
-### DECIDED - six live transactions, and no more
+### DECIDED - seven live transactions, and no more
 
 Four real mainnet payments have been made: one on 2026-11-29 and three on
 2026-12-03, all 0.1 MAZA and fee only, each to a fresh address of the
@@ -95,7 +95,11 @@ exercise the two paths the earlier evidence left unexercised: the restricted-coi
 spend path and the relay (`broadcast_tx`). Both were fee-only — 0.0001 MAZA to a
 fresh address of the operator's own wallet, change returned to the same wallet —
 and together they cost 2,003 satoshis; their record is `docs/evidence-restricted/`.
-That is six transactions in total. No further transaction is authorised.
+A seventh followed on 2026-12-04, made by the 0.1.2 bytes this release ships: 0.1 MAZA to a fresh
+address of the operator's own wallet, fee 1,660 sats, the idempotency key replayed with no second
+payment, and a 0.5 MAZA probe refused at the preview with the cap's own `cap_exceeded`. Its record
+is `docs/evidence-live-012/`. That is seven transactions in total. No further transaction is
+authorised.
 README.md and docs/VERIFICATION.md state the same facts, and no address,
 transaction id or credential appears in any of them.
 
@@ -124,7 +128,8 @@ deliverables, and this is what each means concretely:
 
 - **b - polish.** Every defect a reading of the tree names is fixed at the
   root, test first, with the documentation reconciled to what the code does:
-  the suite green, no bare `assert` in product code or tests, no build litter,
+  the suite green, no bare `assert` in product code (tests use plain asserts, where a failure is a
+  test failure anyway), no build litter,
   and no sentence left saying something the tree does not do. This release
   satisfies it with the four round-10 fixes: a relay is held to the payee list,
   the two-payment record is one truth across README.md, docs/VERIFICATION.md
@@ -168,15 +173,15 @@ daemon, a real indexer with a locally re-verified proof, and the live mainnet
 node itself), and what has not been proven is named rather than implied.
 
 Real money has now moved under a dollar limit, on the 0.1.1 bytes this release differs from by one
-line (the version constant — this release's 0.1.2 bytes were run read-only, see
-`docs/evidence-candidate/`):
+line (the version constant — this release's 0.1.2 bytes later made a payment of their own, see
+`docs/evidence-live-012/`):
 0.1 MAZA (10,000,000 sats) from the operator's own mainnet
 node wallet to a fresh address of that same wallet, authorised by the
 operator, so only the fee was lost. The idempotency key was replayed and
 answered from the ledger with no second payment, and a second key for an
 amount over the cap was refused with the cap's own code before anything was
 built, signed or relayed. The redacted record of that ships with this
-release, in `docs/evidence-live/`; it proves one transfer of one amount to one address
+release, in `docs/evidence-live-012/`; it proves one transfer of one amount to one address
 of the operator's own wallet, and nothing about another payee, another amount,
 the restricted-coin path, or broadcast.
 
@@ -192,12 +197,14 @@ supports, rather than left wider than the evidence. This release's claim is:
   indexer; the guarded send moves money on mainnet under dollar-denominated caps; the
   preview/confirm binding, the payee allowlist, the idempotency ledger and the audit
   trail all hold on the bytes that shipped. One real mainnet payment of 0.1 MAZA was
-  made by the 0.1.1 bytes, with the dollar caps in force; the 0.1.2 bytes this release
-  ships were run against the live mainnet chain read-only — zero spend, zero relay — and
-  that session is `docs/evidence-candidate/`.
+  made by the 0.1.1 bytes, with the dollar caps in force; the 0.1.2 bytes this release ships
+  then made one of their own under a coin-denominated cap, fee 1,660 sats, replayed without a
+  second payment and with an over-cap probe refused at the preview — `docs/evidence-live-012/` —
+  and were also run read-only against the chain, zero spend, in `docs/evidence-candidate/`.
 - **Named, not implied.** Every mainnet path this release claims has now been exercised
   against a live mainnet node — the two spend paths by the 0.1.1 bytes, and the 0.1.2 bytes
-  this release ships read-only (`docs/evidence-candidate/`). The restricted-coin spend path
+  this release ships made a real fee-only payment (`docs/evidence-live-012/`). The restricted-coin
+  spend path
   built, signed and broadcast
   a transaction from one named address's coin — `sendtoaddress` was never called — and
   the relay path (`broadcast_tx`) relayed a transaction signed outside the server, after

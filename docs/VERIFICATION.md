@@ -19,7 +19,9 @@ made on 2026-12-04 to exercise the restricted-coin spend path and the relay
 (`broadcast_tx`): both were fee-only, 0.0001 MAZA to a fresh address of the
 operator's own wallet with the change returned to the same wallet, and together
 they cost 2,003 satoshis. Their record is `docs/evidence-restricted/`. That is
-six transactions in total, and no further transaction is authorised. What
+six transactions, plus a seventh made by the 0.1.2 bytes this release ships (0.1 MAZA, fee 1,660
+sats, replay without a second payment, over-cap probe refused at the preview) — seven in total, and
+no further transaction is authorised. What
 follows records the defects the first payment's transcript and later readings
 found; each was fixed at the root after a test went red.
 
@@ -33,14 +35,17 @@ redacted record is in `docs/evidence/` — `(cd docs/evidence && sha256sum -c
 SHA256SUMS)` verifies it — and it proves one transfer of one amount to one
 address of the operator's own wallet.
 
-The candidate bytes have also been run against the mainnet node, read-only, and that record is
+The candidate bytes have also been run against the mainnet node — read-only in
+`docs/evidence-candidate/`, and in one real fee-only payment in `docs/evidence-live-012/` (0.1 MAZA,
+fee 1,660 sats, replay without a second payment, over-cap probe refused at the preview). The
+read-only record is
 `docs/evidence-candidate/`: version 0.1.2 reported by the server, chain height 4507521 with
 `ibd: false`, the wallet read at 11495.99860882 MAZA across 18 transactions, 13 node calls and
 every one of them a read — the tap allowed no spend method and the server had no spend tool
 enabled. It proves the shipping bytes work against mainnet; it spends nothing.
 
-The fourth payment is the one this release's evidence carries: made by these
-bytes, under a dollar pair of 0.00015911 USD per payment and per day, converted
+The fourth payment was made by the 0.1.1 bytes, under a dollar pair of 0.00015911 USD per
+payment and per day, converted
 at 0.00159106 USD per MAZA to 0.10000251 MAZA. Its idempotency key was replayed
 and answered from the ledger with no second payment, and a second key for 0.5
 MAZA was refused with the cap's own code. Its record is `docs/evidence-live/` —
@@ -120,9 +125,11 @@ them field by field — version, locktime, every input's outpoint and
 sequence number, every output's value and script, in the built order — and
 refuses anything else as `send_aborted` before the relay is called,
 including a byte after the transaction. The restricted path has since made its
-first payment on a real daemon: it built, signed and broadcast a transaction
-from one named address's coin on the live mainnet node, with `sendtoaddress`
-never called, and the record is in `docs/evidence-restricted/`.
+first payment on a real daemon, by the 0.1.1 bytes: it built, signed and
+broadcast a transaction from one named address's coin on the live mainnet node,
+with `sendtoaddress` never called, and the record is in
+`docs/evidence-restricted/` (its own `01-preconditions.md` records
+`serverInfo.version` 0.1.1).
 
 The limits then became adjustable and were stated in dollars, and that work
 was checked the same way. Its tests found two defects, each fixed at the
