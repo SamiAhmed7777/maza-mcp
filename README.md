@@ -301,49 +301,31 @@ warns `Spending is enabled WITHOUT a preview step`.
 Credentials come from the environment, in one of the two forms above. They
 are not echoed: status, logs and errors carry redacted or hashed forms only.
 
-## What this release claims, exactly
+## What this release claims, exactly — path by path, and on which bytes
 
-- **Complete.** Every tool the registry lists is implemented, and each is covered by
-  tests that were seen to fail before the fix was written. The offline suite is green:
-  discovery, every module by dotted name, and every module alone.
-- **Fully functional for what it does.** The reads answer from a real node or a real
-  indexer; the guarded send moves money on mainnet under dollar-denominated caps that the
-  user sets and can adjust while it runs; preview-then-confirm binding, the payee
-  allowlist, the idempotency ledger and the audit trail all hold on the bytes that ship.
-  These bytes have made a real mainnet payment of 0.1 MAZA — 1,660 sats in fees and nothing
-  else, the idempotency key replayed to the same transaction, an over-cap amount refused at the
-  preview (`docs/evidence-live-012/`) — and an earlier one was made under the dollar caps by the
-  0.1.1 bytes this release differs from by one line, the version constant: the fee was the only
-  cost, the idempotency key replayed without a second payment, an over-cap amount was refused
-  before anything was built, signed or relayed,
-  and the node's own journal shows exactly one relay for it (the payment ran outside the
-  recording tap, so its per-method counts are not asserted anywhere). The payment was made by the
-  0.1.1 production package (94 files, sha256 8469cdec…). This release is 0.1.2 and differs from it
-  inside `maza_mcp/` and `tests/` by exactly one line, the version constant; that whole diff is
-  carried in the tree at `docs/evidence-candidate/05-diff-from-the-payment-bytes.md`, so every
-  module that moves money is byte-identical to the one that did, and a reader can check it without
-  any git history. `docs/evidence-live/`
-  carries the redacted record; `docs/evidence-smoke/` carries the 0.1.1 bytes running live
-  against the mainnet node, read-only. The evidence is redacted on purpose: every identifier in it
-  is a sha256 commitment, and the preimages — addresses and transaction ids — are held
-  privately by the operator, because publishing them would disclose his wallet. The candidate
-  bytes themselves have also been run against the mainnet node — read-only in
-  `docs/evidence-candidate/`, and with a real fee-only payment in `docs/evidence-live-012/`. So a
-  reader can re-run everything that needs no preimage (the suite, the documentation
-  checker, every evidence checksum, and the read-only mainnet checks) but cannot
-  independently re-derive the transactions themselves; the commitments are the receipt,
-  and the operator can produce the preimages on request.
-- **Named, not implied.** Every mainnet path this release claims has now been exercised
-  against a live mainnet node — the two spend paths by the 0.1.1 bytes, and the 0.1.2 bytes
-  this release ships made a real fee-only payment (`docs/evidence-live-012/`). The restricted-coin
-  spend path
-  built, signed and broadcast
-  a transaction from one named address's coin — `sendtoaddress` was never called — and
-  the relay path (`broadcast_tx`) relayed a transaction signed outside the server, after
-  refusing one whose payee was off the list. Both moved real mainnet MAZA to a fresh
-  address of the operator's own wallet and cost the fee only: **2,003 satoshis** for the
-  two. `docs/evidence-restricted/` carries the record; `docs/VERIFICATION.md` records the
-  boundary, and `docs/DECISIONS.md` states the acceptance criterion in full.
+| path | exercised on the live mainnet node by | record |
+|---|---|---|
+| **the send path, wallet-default** | **these bytes (0.1.2)** — 0.1 MAZA, fee **1,660 sats**, the idempotency key replayed to the same transaction, an over-cap amount refused at the preview | `docs/evidence-live-012/` |
+| reads: chain, wallet, block, merkle proof | **these bytes (0.1.2)**, read-only, 13 node calls and every one a read | `docs/evidence-candidate/` |
+| the send path under the **dollar** caps | the 0.1.1 bytes, one version constant away — fee 1,657 sats | `docs/evidence-live/` |
+| the **restricted-coin** spend path | the 0.1.1 bytes, one version constant away — `sendtoaddress` never called | `docs/evidence-restricted/` |
+| the **relay** path (`broadcast_tx`) | the 0.1.1 bytes, one version constant away — a transaction signed outside the server | `docs/evidence-restricted/` |
+
+**What "completely done" means here, and what it does not.** Every tool the registry lists is
+implemented and covered by tests that were seen to fail first; the offline suite is green
+(discovery, every module by dotted name, every module alone); the send path and the reads are
+proven on the exact bytes this release ships. The restricted-coin and relay paths are proven on
+the **0.1.1** bytes, which differ from these by one line — the version constant — and that whole
+diff is carried in the tree at `docs/evidence-candidate/05-diff-from-the-payment-bytes.md`, so a
+reader can check it with no git history: `diff -r` against the public `v0.1.1` tag prints that one
+line and nothing else. **This release does not claim those two paths for 0.1.2 itself.** It claims
+they are the same code, and shows the diff.
+
+**Redaction.** Every identifier in the evidence is a sha256 commitment; the preimages — addresses
+and transaction ids — are held privately by the operator, because publishing them would disclose
+his wallet. So the live claims are operator-attested rather than third-party verifiable. What a
+reader CAN re-run needs no preimage: the suite, `tools/doc_claims.py`, `tools/verify_offline.py`,
+every evidence checksum, and the read-only mainnet run.
 
 ## Safety model (the short version)
 
