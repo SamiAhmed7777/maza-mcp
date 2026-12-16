@@ -73,7 +73,7 @@ loudly (a typo in a limit must never silently mean "unlimited").
 """
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Tuple
 
 TRUE_WORDS = ("1", "true", "yes", "on")
@@ -158,6 +158,8 @@ class Config:
     cmc_api_key: str = ""
     explorer_url: str = DEFAULT_EXPLORER_URL
     audit_enabled: bool = True
+    merchant_url: str = ""
+    merchant_token: str = field(default="", repr=False)
 
     @property
     def limits_currency(self):
@@ -209,7 +211,18 @@ class Config:
         config.cmc_api_key = get("CMC_API_KEY").strip()
         config.explorer_url = get("EXPLORER_URL").strip() or DEFAULT_EXPLORER_URL
         config.audit_enabled = _bool("MAZA_MCP_AUDIT", env.get("MAZA_MCP_AUDIT"), True)
+        config.merchant_url = get("MERCHANT_URL").strip().rstrip("/")
+        config.merchant_token = get("MERCHANT_TOKEN").strip()
+        config.validate_merchant()
         return config
+
+    def validate_merchant(self):
+        if bool(self.merchant_url) != bool(self.merchant_token):
+            raise ConfigError("Set both MAZA_MCP_MERCHANT_URL and MAZA_MCP_MERCHANT_TOKEN")
+        if self.merchant_url:
+            _check_url(self.merchant_url, "MAZA_MCP_MERCHANT_URL")
+            if any(c in self.merchant_url for c in "?#") or any(c.isspace() for c in self.merchant_token):
+                raise ConfigError("Invalid MazaPay endpoint or merchant token")
 
     def validate(self):
         """Raise ConfigError for a configuration that must not start."""

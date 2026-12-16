@@ -62,11 +62,11 @@ class TableTests(unittest.TestCase):
         self.assertEqual(by_category("admin"), ["node_diagnostics", "wallet_backup", "rpc_read"])
         self.assertEqual(by_category("limits"), ["set_spend_limits"])
         self.assertEqual(by_category("demo"), ["demo_mine"])
-        self.assertEqual(len(SPECS), 25)
+        self.assertEqual(len(SPECS), 28)
         self.assertEqual(sorted(spec.category for spec in SPECS.values()),
                          sorted(["info"] * 1 + ["convert"] * 6 + ["verify"] * 1 + ["read"] * 3 + ["search"] * 1
                                 + ["proof"] * 1 + ["wallet"] * 4 + ["spend"] * 2 + ["broadcast"] * 1
-                                + ["admin"] * 3 + ["demo"] * 1 + ["limits"] * 1))
+                                + ["admin"] * 3 + ["demo"] * 1 + ["limits"] * 1 + ["merchant"] * 3))
 
     def test_only_a_send_and_a_relay_are_declared_destructive(self):
         destructive = [spec.name for spec in SPECS.values() if spec.destructive]
@@ -74,7 +74,7 @@ class TableTests(unittest.TestCase):
         writing = [spec.name for spec in SPECS.values() if not spec.read_only]
         # set_spend_limits writes the limits file and destroys nothing: not destructive, like the others here
         self.assertEqual(writing, ["set_spend_limits", "get_new_address", "send", "broadcast_tx",
-                                   "wallet_backup", "demo_mine"])
+                                   "wallet_backup", "demo_mine", "create_invoice"])
         self.assertFalse(SPECS["preview_send"].destructive)
         self.assertTrue(SPECS["preview_send"].read_only)
         for name in ("rpc_read", "node_diagnostics"):

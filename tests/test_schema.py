@@ -197,7 +197,7 @@ class EnumEqualityTests(unittest.TestCase):
 
 class ShippedSchemasTests(unittest.TestCase):
     def test_every_shipped_tool_schema_uses_only_what_the_validator_reads(self):
-        self.assertEqual(len(registry.SPECS), 25)
+        self.assertEqual(len(registry.SPECS), 28)
         for name, spec in registry.SPECS.items():
             self.assertFalse(keywords(spec.schema) - READ_KEYWORDS, name)
             self.assertFalse(types(spec.schema) - set(TYPES), name)

@@ -938,7 +938,12 @@ def _limits_text(limits):
     return "send up to %s MAZA per tx, %s MAZA left today" % (limits.get("max_send_maza"), limits.get("remaining_today_maza"))
 
 
+from . import merchant  # register optional tools after the built-in wallet tools
+
 SUMMARIES = {
+    "create_invoice": merchant.summary,
+    "get_invoice": merchant.summary,
+    "wait_for_invoice": merchant.summary,
     "get_status": lambda env: ("Chain %s at height %s, %d tool(s) enabled%s. Limits: %s" % (
         (env["result"].get("chain") or {}).get("chain"),
         (env["result"].get("chain") or {}).get("height"), sum(len(v) for v in env["result"]["tools"].values()),
@@ -1023,6 +1028,7 @@ class MazaTools:
     transport needs."""
 
     def __init__(self, config, backend=None, policy=None, prices=None, audit=None, clock=time.time, secret=None):
+        config.validate_merchant()
         self.config = config
         self.backend = backend or build(config)
         self.network = config.network
@@ -1166,6 +1172,8 @@ class MazaTools:
             # line names its payee: one fact, "to", whichever tool moved the value.
             facts = {"txid": result.get("txid"), "amount_sats": result.get("amount_sats"),
                      "to": result.get("to_address") or ", ".join(result.get("to_addresses") or [])}
+        if name in ("create_invoice", "get_invoice", "wait_for_invoice"):
+            arguments = {}
         self.audit.record(name, arguments, error is None, error=None if error is None else error.code, **facts)
         if error is None:
             env = {"ok": True, "tool": name, "simulated": simulated, "sats_per_maza": SATS_PER_MAZA, "result": result}

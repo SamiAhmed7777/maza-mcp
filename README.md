@@ -473,3 +473,27 @@ offline tests had missed; each was fixed at the root after a test
 went red, and `docs/VERIFICATION.md` records the list, the tests that lock
 each one, and what is still unverified. The same document records the
 mutation battery's history and the crash that was found outside a test.
+
+## Optional MazaPay merchant tools
+
+Use a bridge with the invoice-only API (SamiAhmed7777/mazapay PR #7).
+Configure MAZA_MCP_MERCHANT_URL with its HTTPS origin and pass the separate
+MAZAPAY_MERCHANT_TOKEN as MAZA_MCP_MERCHANT_TOKEN through the host environment.
+Never use the operator token. Both settings are required. Omit both to disable.
+The demo backend requires a mock bridge. Other backends require RPC mode.
+The merchant connection is independent of the MCP wallet. Confirm the bridge's
+network separately. No send, broadcast or admin permission is needed.
+
+Ask Hermes to create a USD 250 invoice for plumbing services with reference
+job-42 and show the checkout URL. The corresponding tools are
+
+* `create_invoice` with `{"usd_amount":"250.00","note":"Plumbing services","idempotency_key":"job-42"}`
+* `get_invoice` with the returned invoice_id
+* `wait_for_invoice` with invoice_id and an optional seconds value from 1 to 30
+
+The note is public. Reuse the exact reference and terms on retry. The buyer
+gets a MAZA quote when starting checkout. A timeout ends the wait without
+canceling the invoice. For longer waits have the host poll get_invoice or use
+MazaPay's deposit_confirmed webhook. No message is sent automatically by MCP.
+Only treat paid=true with simulated=false as a real confirmed receipt.
+A review result needs merchant reconciliation.
