@@ -1,0 +1,26 @@
+name: MazaPay invoice tools
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  merchant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests
+      - uses: actions/checkout@v4
+        with:
+          repository: SamiAhmed7777/mazapay
+          ref: 36c3b47c878198bc08ba36b325093c2fd8bdfd64
+          path: bridge
+          persist-credentials: false
+      - run: MAZA_INVOICE_TEST=1 PYTHONPATH=bridge:bridge/tests python -m unittest discover -s tests -p test_merchant.py -v

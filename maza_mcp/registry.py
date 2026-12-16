@@ -32,7 +32,7 @@ from typing import Callable, Dict, List
 from .backends import ADMIN, PROOF, READ, SEARCH, SPEND, WALLET
 
 CATEGORY_ORDER = ("info", "convert", "read", "search", "proof", "verify", "wallet", "spend", "broadcast", "limits",
-                  "admin", "demo")
+                  "admin", "demo", "merchant")
 CAPABILITIES = frozenset((READ, SEARCH, PROOF, WALLET, SPEND, ADMIN))
 
 
@@ -127,6 +127,7 @@ def enabled_names(config, backend):
         category = spec.category
         on = (
             category in ("info", "convert", "verify")
+            or (category == "merchant" and config.merchant_url and config.merchant_token)
             or (category == "read" and READ in caps)
             or (category == "search" and SEARCH in caps)
             or (category == "proof" and PROOF in caps)
